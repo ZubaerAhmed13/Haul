@@ -31,6 +31,8 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 
 Every change to `main` builds and tests both versions. To publish a new version, raise the number in `app/VERSION`, then create a release on GitHub with the same number as its tag, such as `v1.0.1`. The Mac and Windows files are attached a few minutes later.
 
+Build it on your own Mac: double-click "Install on this Mac". It uses Apple's free Command Line Tools and needs no GitHub build.
+
 Run it from the source: `pip install -r app/requirements.txt`, then `python app/app.py`. The two "Start on" files do this without installing anything first.
 
 ## Built with

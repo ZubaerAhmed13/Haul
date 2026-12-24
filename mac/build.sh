@@ -48,6 +48,7 @@ codesign --force --sign - --entitlements mac/Safari.entitlements "$APPEX"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
+[ -n "${HAUL_ONLY_APP:-}" ] && exit 0
 STAGE="$OUT/dmg"; mkdir "$STAGE"; cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"
 DMG="dist/Haul-Mac-$NAME.dmg"
 for n in 1 2 3 4; do hdiutil create -quiet -ov -volname Haul -srcfolder "$STAGE" -format ULFO "$DMG" && break; sleep 5; done
