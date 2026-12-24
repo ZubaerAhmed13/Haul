@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Haul</title>
+<style>
+:root{color-scheme:light dark;--ground:light-dark(#e6edf5,#0d1f38);--deck:light-dark(#fff,#15304f);--sunk:light-dark(#d5e0ec,#0a1829);--ink:light-dark(#0f2a4d,#e8f0fa);--soft:light-dark(#4a617f,#a3b8d2);--line:light-dark(#bccbdc,#2c4a6e);--hull:light-dark(#1c5fb0,#7db4f5);--on:light-dark(#fff,#0b1c33);--buoy:light-dark(#c92a57,#ff8ba7);--done:light-dark(#0d7565,#5fd1bb)}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;width:350px;background:var(--ground);color:var(--ink);font:400 14.5px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{padding:16px}
+h1{font-size:16px;line-height:1.35;font-weight:650;margin:0 0 3px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+p{margin:0;color:var(--soft)}p.bad{color:var(--buoy)}
+button,select{font:inherit;color:inherit;border-radius:7px;border:1px solid var(--line);background:var(--deck);padding:8px 11px}
+button{cursor:pointer;font-weight:600}button:hover{border-color:var(--hull)}
+#go{display:block;width:100%;background:var(--hull);border-color:var(--hull);color:var(--on);font-size:16px;font-weight:700;padding:12px;margin-top:10px}#go:hover{filter:brightness(1.07)}
+button:disabled{opacity:.6;cursor:default}
+label.q{display:flex;align-items:center;justify-content:space-between;margin-top:14px}select{padding:6px 8px}
+details{margin-top:13px}summary{cursor:pointer;color:var(--hull);font-weight:600}
+.other{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}.other:first-of-type{margin-top:7px}.other div{flex:1;min-width:0}.other span,.other small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.other small{color:var(--soft)}
+#jobs{background:var(--deck);border-top:1px solid var(--line);padding:4px 16px 8px}
+.job{padding:8px 0}.job+.job{border-top:1px solid var(--line)}.job b{display:block;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.job small{color:var(--soft);font-size:13px}.job.done small{color:var(--done)}.job.error small{color:var(--buoy)}
+.bar{height:5px;background:var(--sunk);border-radius:3px;overflow:hidden;margin:5px 0 2px}.bar i{display:block;height:100%;background:var(--hull)}
+footer{padding:10px 16px 12px;border-top:1px solid var(--line)}footer label{display:flex;gap:8px;align-items:center;color:var(--soft)}input{accent-color:var(--hull);width:16px;height:16px;margin:0}
+:focus-visible{outline:2px solid var(--buoy);outline-offset:2px}
+</style></head>
+<body>
+<main id="main" aria-live="polite"><p>Looking for the video</p></main>
+<section id="jobs" aria-label="Latest downloads" hidden></section>
+<footer><label><input type="checkbox" id="button">Show the Download button on videos</label></footer>
+<script src="popup.js"></script>
+</body></html>
