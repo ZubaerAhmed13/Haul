@@ -21,7 +21,7 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 | `mac/`, `windows/` | Mac app and Windows installer |
 | `tests/` | Runs the finished app against a local test server |
 
-Every change to `main` builds and tests both versions. To publish a new version, raise the number in `app/VERSION` and push a tag with the same number, such as `v1.0.1`.
+Every change to `main` builds and tests both versions. To publish a new version, raise the number in `app/VERSION`, then create a release on GitHub with the same number as its tag, such as `v1.0.1`. The Mac and Windows files are attached a few minutes later.
 
 Run it from the source: `pip install -r app/requirements.txt`, then `python app/app.py`. The two "Start on" files do this without installing anything first.
 

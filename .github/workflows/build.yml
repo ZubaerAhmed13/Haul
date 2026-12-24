@@ -1,5 +1,6 @@
 # Builds the Mac app and the Windows installer, and tests both.
-# Push a tag such as v1.0.1 (matching app/VERSION) to publish a release.
+# To publish: on GitHub open Releases, Draft a new release, and use a tag such as v1.0.1
+# that matches app/VERSION. The finished files are attached a few minutes later.
 name: Build
 on:
   push:
@@ -78,4 +79,7 @@ jobs:
         run: |
           test "v$(cat app/VERSION)" = "$GITHUB_REF_NAME"
           (cd files && sha256sum *) > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" files/* SHA256SUMS.txt --title "Haul $(cat app/VERSION)" --notes-file .github/release-notes.md
+          title="Haul $(cat app/VERSION)"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$title" --notes ""
+          gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file .github/release-notes.md
+          gh release upload "$GITHUB_REF_NAME" files/* SHA256SUMS.txt --clobber
