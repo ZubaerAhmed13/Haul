@@ -52,20 +52,35 @@ BROWSERS = {'', 'firefox', 'chrome', 'edge', 'brave', 'safari', 'opera', 'vivald
 ACTIVE = ('running', 'processing')
 
 
+_write_lock = threading.Lock()
+
+
 def write_json(path, value):
-    tmp = path.with_suffix('.new')
-    tmp.write_text(json.dumps(value), encoding='utf-8')
-    for _ in range(5):
-        try:
-            return os.replace(tmp, path)
-        except OSError:
-            time.sleep(0.1)
+    """Replace a file in one step, so that a crash leaves either the old or the new version."""
+    text = json.dumps(value)
+    with _write_lock:  # two threads saving at once could otherwise publish half a file
+        tmp = path.with_suffix('.new')
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        for _ in range(10):
+            try:
+                return os.replace(tmp, path)
+            except OSError:  # a virus scanner may hold the file for a moment
+                time.sleep(0.1)
 
 
 def read_json(path, default):
     try:
         return json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return default
     except (OSError, ValueError):
+        try:  # keep an unreadable file for rescue instead of overwriting it
+            os.replace(path, path.with_suffix('.damaged'))
+        except OSError:
+            pass
         return default
 
 
@@ -225,8 +240,7 @@ class Haul:
     def save(self):
         with self.lock:
             self.dirty = False
-            jobs = json.loads(json.dumps(self.jobs))
-        write_json(DATA / 'jobs.json', jobs)
+            write_json(DATA / 'jobs.json', self.jobs)  # under the lock, so an older list never lands last
 
     def job(self, jid):
         for j in self.jobs:

@@ -17,13 +17,15 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
         with: {enable-cache: false}
       - name: Build for Apple silicon
         run: mac/build.sh arm64
       - name: Test the app's engine
         run: python3 tests/run.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --packaged
+      - name: Crash while saving
+        run: python3 tests/crash_save.py
       - name: Open the app like a user would
         run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
       - name: Build for Intel
@@ -39,8 +41,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
         with: {enable-cache: false}
       - name: Build
         shell: pwsh
@@ -57,6 +59,8 @@ jobs:
         shell: pwsh
         env: {PYTHONUTF8: '1'}
         run: python tests\run.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --packaged
+      - name: Crash while saving
+        run: python tests\crash_save.py
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*.exe, compression-level: 0}
   release:
@@ -66,7 +70,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with: {path: files, pattern: '{mac,windows}', merge-multiple: true}
       - name: Publish
