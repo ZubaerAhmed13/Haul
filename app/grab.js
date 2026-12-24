@@ -1,11 +1,14 @@
-// Runs inside pages shown in Haul's browser window, also in embedded players.
+// Runs inside pages: in Haul's browser window, and in Safari with the extension. Also in embedded players.
 // It only watches which media addresses the page loads and reports them.
 (() => {
   'use strict'
-  const port = window.webkit?.messageHandlers?.found
-  if (!port || window.__haul) return
+  if (window.__haul) return
   Object.defineProperty(window, '__haul', { value: true })
-  const post = port.postMessage.bind(port), seen = new Set()
+  const port = window.webkit?.messageHandlers?.found, seen = new Set(), sent = []
+  const tell = m => document.dispatchEvent(new CustomEvent('haul-media', { detail: JSON.stringify(m) }))
+  // In Safari the extension starts listening a little later and then asks for what it missed.
+  const post = port ? port.postMessage.bind(port) : m => { sent.push(m); tell(m) }
+  if (!port) document.addEventListener('haul-hello', () => sent.forEach(tell))
   const NAME = /\.(m3u8|mpd|mp4|webm|m4v|mov|mp3|m4a)(?:$|[?#])/i
   const TYPE = /mpegurl|dash\+xml|^(?:video|audio)\/(?!mp2t|iso\.segment)/i
   const PIECE = /(?:^|[\/_.-])(?:seg|segment|chunk|frag|init)[\w-]*\.(?:mp4|m4a|webm)(?:$|[?#])|\.(?:ts|m4s|cmf[va]|aac|vtt)(?:$|[?#])/i

@@ -1,14 +1,12 @@
-# Haul for Chrome, Edge and Brave
+# Haul for Chrome, Edge, Brave and Safari
 
-Puts a **Download** button on videos and sends them to the Haul app on this computer (version 1.1 or newer, and it must be open).
+Puts a **Download** button on videos and sends them to the Haul app on this computer (version 1.2 or newer).
 
 ## Install
 
-1. Keep this folder somewhere permanent, such as Documents. The browser reads it from there every time.
-2. Open `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`).
-3. Switch on **Developer mode** and leave it on.
-4. Click **Load unpacked** and choose this folder.
-5. Click the puzzle icon in the toolbar and pin **Haul**.
+Open Haul, then **Settings**, **Download button in your browser**. Haul contains this extension, shows the few steps for your browser, and keeps it up to date.
+
+`make_safari.py` turns this folder into the version that is built into Haul.app.
 
 ## Use
 
@@ -18,4 +16,4 @@ Puts a **Download** button on videos and sends them to the Haul app on this comp
 
 ## Privacy
 
-The extension notices which media files the open pages load, keeps that list in memory until the tab closes, and talks only to Haul on this computer. To tell a film from an advert it may read a page's video playlist once more. Nothing is sent anywhere else. Copy-protected video can't be downloaded.
+The extension notices which media files the open pages load, keeps that list in memory until the tab closes, and talks only to Haul on this computer. To tell a film from an advert it may read a page's video playlist once more. If you agree for a site, it also passes your sign-in for that site to Haul, which deletes it when the download is done. Nothing is sent anywhere else. Copy-protected video can't be downloaded.

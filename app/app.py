@@ -152,6 +152,39 @@ def ffmpeg_path():
         return None
 
 
+def extension_source():
+    return next((p for p in (HERE / 'extension', HERE.parent / 'extension') if (p / 'manifest.json').exists()), None)
+
+
+def place_extension():
+    """Browsers load the extension from a folder, so keep a current copy where it can stay."""
+    source, target = extension_source(), DATA / 'Haul Browser Extension'
+    if not source:
+        return None, ''
+    try:
+        version = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))['version']
+        skip = shutil.ignore_patterns('make_safari.py', '__pycache__', '.*')
+        shutil.copytree(source, target, dirs_exist_ok=True, ignore=skip)
+        return target, version
+    except (OSError, ValueError, KeyError) as e:
+        print('Extension folder:', e, file=sys.stderr)
+        return None, ''
+
+
+def installed_browsers():
+    if IS_MAC:
+        homes = (Path('/Applications'), Path.home() / 'Applications')
+        names = {'Chrome': 'Google Chrome', 'Safari': 'Safari', 'Edge': 'Microsoft Edge', 'Brave': 'Brave Browser'}
+        return {k: v for k, v in names.items() if k == 'Safari' or any((h / f'{v}.app').exists() for h in homes)}
+    if IS_WIN:
+        roots = [os.environ.get(k) for k in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA')]
+        names = {'Chrome': r'Google\Chrome\Application\chrome.exe', 'Edge': r'Microsoft\Edge\Application\msedge.exe',
+                 'Brave': r'BraveSoftware\Brave-Browser\Application\brave.exe'}
+        found = {k: next((os.path.join(r, v) for r in roots if r and os.path.exists(os.path.join(r, v))), None) for k, v in names.items()}
+        return {k: v for k, v in found.items() if v}
+    return {}
+
+
 def engine_version(folder):
     for d in folder.glob('yt_dlp-*.dist-info'):
         return d.name[7:-10]
@@ -241,6 +274,12 @@ class Haul:
         self.awake = None
         self.quit = threading.Event()
         self.bound = {}
+        self.extension, self.extension_version = place_extension()
+        self.browsers = installed_browsers()
+        self.connected = read_json(DATA / 'browsers.json', {})
+        for f in (DATA / 'signins').glob('*') if (DATA / 'signins').exists() else ():
+            if not any(j.get('cookies') == str(f) for j in self.jobs):
+                f.unlink(missing_ok=True)
         self.vpn = net.vpn_ip()
         if self.settings['forget']:
             self.forget()
@@ -285,6 +324,50 @@ class Haul:
             pass
         return sorted(sites)
 
+    def keep_cookies(self, jid, cookies):
+        """The sign-in for one download, handed over by the browser extension. Deleted when it is done."""
+        lines = ['# Netscape HTTP Cookie File']
+        for c in cookies[:300]:
+            name, value, path, domain = (str(c.get(k) or '') for k in ('name', 'value', 'path', 'domain'))
+            if not re.fullmatch(r'\.?[\w.-]+', domain) or re.search(r'[\t\r\n]', name + value + path):
+                continue
+            lines.append('\t'.join([('#HttpOnly_' if c.get('httpOnly') else '') + domain, str(domain.startswith('.')).upper(), path or '/',
+                                    str(bool(c.get('secure'))).upper(), str(int(c.get('until') or 0)), name, value]))
+        folder = DATA / 'signins'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / f'{jid}.txt'
+        path.unlink(missing_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + '\n')
+        return str(path)
+
+    def use_cookies(self, jid, cookies):
+        j = self.job(jid)
+        if j['status'] == 'done':
+            raise UserError('This download is already finished.')
+        self.halt(j, 'queued')
+        j.update(cookies=self.keep_cookies(jid, cookies), error=None, tries=0, force=True)
+        self.save()
+        return {}
+
+    def saw_extension(self, header):
+        m = re.fullmatch(r'(Chrome|Edge|Brave|Safari) ([\d.]{1,20})', header or '')
+        if m and (m[1] not in self.connected or time.time() - self.connected[m[1]]['at'] > 60 or self.connected[m[1]]['version'] != m[2]):
+            self.connected[m[1]] = {'at': time.time(), 'version': m[2]}
+            write_json(DATA / 'browsers.json', self.connected)
+
+    def extension_help(self, action, browser):
+        if action == 'folder':
+            if not self.extension:
+                raise UserError('The extension is missing. Install Haul again.')
+            if IS_WIN:
+                subprocess.Popen(f'explorer /select,"{self.extension}"')
+            else:
+                subprocess.Popen(['open', '-R', str(self.extension)] if IS_MAC else ['xdg-open', str(self.extension)])
+        elif action == 'open' and browser in self.browsers:
+            subprocess.Popen(['open', '-a', self.browsers[browser]] if IS_MAC else [self.browsers[browser]])
+        return {}
+
     def forget(self):
         """Private mode: leave no list of finished downloads behind. The files stay."""
         with self.lock:
@@ -315,7 +398,7 @@ class Haul:
         return {'task': 'download', 'url': j['url'], 'item': j.get('item'), 'opts': j['opts'],
                 'torrent': j.get('torrent'), 'settings': {**self.settings, 'folder': j['folder']}, 'data': str(DATA),
                 'tmp': str(self.tmp(j)), 'ffmpeg': self.ffmpeg,
-                'kind': j['kind'], **more}
+                'kind': j['kind'], 'cookies': j.get('cookies'), **more}
 
     # adding
     @staticmethod
@@ -393,6 +476,8 @@ class Haul:
                 'done': 0, 'total': it.get('size'), 'speed': 0, 'eta': None, 'live': 0, 'tries': 0,
                 'torrent': it.get('torrent'),
             }
+            if it.get('cookies'):
+                j['cookies'] = self.keep_cookies(jid, it['cookies'])
             made.append(j)
         with self.lock:
             self.jobs = made + self.jobs
@@ -492,6 +577,8 @@ class Haul:
         except OSError:
             pass
         (DATA / 'logs' / f'{j["id"]}.log').unlink(missing_ok=True)
+        if j.pop('cookies', None):
+            (DATA / 'signins' / f'{j["id"]}.txt').unlink(missing_ok=True)
 
     def failed(self, j, err):
         j['tries'] = j.get('tries', 0) + 1
@@ -760,7 +847,7 @@ class Haul:
         self.last_seen = time.time()
         s = self.settings
         with self.lock:
-            hide = ('tmp', 'torrent', 'front', 'force')
+            hide = ('tmp', 'torrent', 'front', 'force', 'cookies')
             jobs = [{k: v for k, v in j.items() if k not in hide} for j in self.jobs]
         try:
             free = shutil.disk_usage(next(p for p in (Path(s['folder']), *Path(s['folder']).parents) if p.exists())).free
@@ -769,6 +856,7 @@ class Haul:
         return {'jobs': jobs, 'settings': s, 'free': free, 'os': 'win' if IS_WIN else 'mac' if IS_MAC else 'linux',
                 'engine': {**self.engine, 'version': version(), 'torrents': self.torrents_on()},
                 'vpn': bool(self.vpn), 'protected': self.protected(), 'signed': self.signed_in(),
+                'extension': self.extension_version, 'browsers': list(self.browsers), 'connected': self.connected,
                 'packaged': PACKAGED, 'version': VERSION, 'ffmpeg': bool(self.ffmpeg), 'now': time.time(),
                 'hours': not s['window_on'] or in_window(time.strftime('%H:%M'), s['window_from'], s['window_to'])}
 
@@ -838,6 +926,7 @@ class Handler(BaseHTTPRequestHandler):
                     'image/avif' if data[4:8] == b'ftyp' else 'image/jpeg'
                 return self.reply(200, data, kind, [('Cache-Control', 'max-age=604800')])
         if path == '/api/state' and self.headers.get('X-Token') == TOKEN:
+            self.haul.saw_extension(self.headers.get('X-Haul-Extension'))
             return self.reply(200, self.haul.state())
         self.reply(404, {'error': 'Not found'})
 
@@ -867,6 +956,10 @@ class Handler(BaseHTTPRequestHandler):
                 out = h.settings
             elif path == '/api/pick-folder':
                 out = h.pick_folder()
+            elif path == '/api/cookies':
+                out = h.use_cookies(b['id'], b['cookies'])
+            elif path == '/api/extension':
+                out = h.extension_help(b['action'], b.get('browser'))
             elif path == '/api/whoami':
                 out = h.whoami()
             elif path == '/api/update':
@@ -942,12 +1035,20 @@ def ask_to_quit():
         time.sleep(0.25)
 
 
+def page_for(args):
+    """haul://open and haul://add?url=..., used by the browser extension and the bookmark."""
+    link = next((x for x in args[1:] if x.lower().startswith('haul:')), '')
+    url = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query).get('url', [''])[0]
+    return '?add=' + urllib.parse.quote(url, safe='') if re.match(r'https?://', url) else ''
+
+
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
     if '--quit' in sys.argv:
         return ask_to_quit()
+    page = page_for(sys.argv)
     if port := already_running():
-        return open_window(f'http://127.0.0.1:{port}/')
+        return open_window(f'http://127.0.0.1:{port}/{page}')
     if sys.stderr is None or not sys.stderr.isatty():
         sys.stdout = sys.stderr = open(DATA / 'haul.log', 'w', encoding='utf-8', buffering=1)
     haul = Handler.haul = Haul()
@@ -965,7 +1066,7 @@ def main():
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *a: haul.quit.set())
     print(f'Haul is running at http://127.0.0.1:{port}/', file=sys.stderr)
-    open_window(f'http://127.0.0.1:{port}/')
+    open_window(f'http://127.0.0.1:{port}/{page}')
     while not haul.quit.wait(1):
         pass
     haul.close()

@@ -16,7 +16,7 @@ async function run(pick, button) {
 }
 function draw() {
   const main = $('main'), d = look
-  if (off) return main.replaceChildren(el('h1', {}, 'Haul isn’t open'), el('p', {}, 'Open the Haul app on this computer. This window continues by itself.'))
+  if (off) return main.replaceChildren(el('h1', {}, 'Haul isn’t open'), el('p', {}, 'This window continues by itself once it is.'), el('button', { id: 'go', onclick: () => ask({ do: 'launch' }) }, 'Open Haul'))
   if (!d) return
   if (d.note === 'nothing') return main.replaceChildren(el('h1', {}, 'No video here'), el('p', {}, 'Open a web page with a video, then click this button again.'))
   const kids = [el('h1', {}, d.title)]
@@ -44,7 +44,7 @@ async function refresh() {
   const jobs = s.jobs || []
   $('jobs').hidden = !jobs.length
   const text = j => j.status === 'done' ? 'Saved' : j.status === 'running' ? (j.total ? Math.floor(j.done / j.total * 100) + '%' + (j.speed ? `, ${size(j.speed)}/s` : '') : 'Getting ready') : j.status === 'processing' ? j.stage : j.status === 'queued' ? (s.vpn ? 'Waiting for your VPN' : 'Waiting for its turn') : j.status === 'paused' ? 'Paused' : j.error?.message || 'Failed'
-  $('jobs').replaceChildren(...jobs.map(j => el('div', { className: 'job ' + (j.status === 'waiting' ? 'error' : j.status) }, el('b', { title: j.title }, j.title), j.status === 'running' && j.total ? el('div', { className: 'bar' }, el('i', { style: `width:${j.done / j.total * 100}%` })) : null, el('small', {}, text(j)))))
+  $('jobs').replaceChildren(...jobs.map(j => el('div', { className: 'job ' + (j.status === 'waiting' ? 'error' : j.status) }, el('b', { title: j.title }, j.title), j.status === 'running' && j.total ? el('div', { className: 'bar' }, el('i', { style: `width:${j.done / j.total * 100}%` })) : null, el('small', {}, text(j)), ['login', 'refused'].includes(j.error?.code) && j.status === 'error' ? el('button', { style: 'margin-top:6px', onclick: async e => { const b = e.target; b.disabled = true; const r = await ask({ do: 'signin', id: j.id }); if (r.error) alert(r.error); refresh() } }, 'Use my sign-in from this browser') : null)))
 }
 (async () => {
   const saved = await chrome.storage.local.get(['quality', 'button'])

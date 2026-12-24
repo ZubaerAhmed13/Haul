@@ -9,7 +9,7 @@ A video and file downloader for Mac and Windows. Paste a link, choose the qualit
 - Photos, albums and whole profiles from Instagram and similar sites, through [gallery-dl](https://github.com/mikf/gallery-dl). Run a profile again to get only what is new
 - Finds videos inside embedded players. On the Mac, **Browse** opens a window that spots the video while you watch it
 - Sign in to a site in Haul's own window (Mac) or use the sign-in from your browser
-- A [browser extension](extension) for Chrome, Edge and Brave that puts a Download button on videos
+- A Download button on every video in your browser. The [extension](extension) for Chrome, Edge, Brave and Safari is included: Settings, Download button in your browser
 - **Only through my VPN:** downloads are tied to the VPN connection and stop when it drops
 - Playlists, MP3, subtitles, clips, speed limits, download hours, sorting into folders
 - Torrents, switched off until you turn them on

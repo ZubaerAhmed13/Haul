@@ -37,6 +37,12 @@ Source: "..\build\win\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Name: "{autoprograms}\Haul"; Filename: "{app}\python\pythonw.exe"; Parameters: "-s ""{app}\app\app.py"""; WorkingDir: "{app}\app"; IconFilename: "{app}\haul.ico"
 Name: "{autodesktop}\Haul"; Filename: "{app}\python\pythonw.exe"; Parameters: "-s ""{app}\app\app.py"""; WorkingDir: "{app}\app"; IconFilename: "{app}\haul.ico"; Tasks: desktopicon
 
+[Registry]
+; haul://open lets the browser extension start Haul
+Root: HKCU; Subkey: "Software\Classes\haul"; ValueType: string; ValueData: "URL:Haul"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\haul"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\haul\shell\open\command"; ValueType: string; ValueData: """{app}\python\pythonw.exe"" -s ""{app}\app\app.py"" ""%1"""
+
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: "-s ""{app}\app\app.py"""; WorkingDir: "{app}\app"; Description: "{cm:LaunchProgram,Haul}"; Flags: nowait postinstall skipifsilent
 

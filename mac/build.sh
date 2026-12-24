@@ -23,9 +23,16 @@ rm -rf "${SITE:?}/bin" "${PY:?}/include" "${PY:?}/share"
 rm -rf "${LIB:?}/test" "${LIB:?}/idlelib" "${LIB:?}/tkinter" "${LIB:?}/turtledemo" "${LIB:?}/ensurepip"
 find "${LIB:?}/lib-dynload" -name '_tkinter*' -delete
 cp -R app "$RES/app"; touch "$RES/app/packaged"
+cp -R extension "$RES/app/extension"; rm -f "$RES/app/extension/make_safari.py"
 
-xcrun swiftc -O -target "$ARCH-apple-macos12.0" -o "$APP/Contents/MacOS/Haul" mac/Haul.swift -framework Cocoa -framework WebKit
+xcrun swiftc -O -target "$ARCH-apple-macos12.0" -o "$APP/Contents/MacOS/Haul" mac/Haul.swift -framework Cocoa -framework WebKit -framework SafariServices
 sed "s/@VERSION@/$VERSION/" mac/Info.plist > "$APP/Contents/Info.plist"
+# The extension for Safari has to live inside the app
+APPEX="$APP/Contents/PlugIns/Haul Safari.appex"; mkdir -p "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"
+xcrun swiftc -O -parse-as-library -application-extension -module-name HaulSafari -target "$ARCH-apple-macos12.0" \
+  -o "$APPEX/Contents/MacOS/HaulSafari" mac/SafariHandler.swift -framework SafariServices -Xlinker -e -Xlinker _NSExtensionMain
+sed "s/@VERSION@/$VERSION/" mac/Safari-Info.plist > "$APPEX/Contents/Info.plist"
+python3 extension/make_safari.py "$APPEX/Contents/Resources"
 SET="$OUT/icon.iconset"; mkdir "$SET"
 for s in 16 32 128 256 512; do
   sips -z $s $s mac/icon.png --out "$SET/icon_${s}x$s.png" >/dev/null
@@ -37,8 +44,9 @@ iconutil -c icns "$SET" -o "$RES/Haul.icns"
 if arch "-$ARCH" /usr/bin/true 2>/dev/null; then
   "$PY/bin/python3" -m compileall -q -f --invalidation-mode unchecked-hash "$LIB" "$RES/app" >/dev/null || true
 fi
+codesign --force --sign - --entitlements mac/Safari.entitlements "$APPEX"
 codesign --force --sign - "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --deep --strict "$APP"
 
 STAGE="$OUT/dmg"; mkdir "$STAGE"; cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"
 DMG="dist/Haul-Mac-$NAME.dmg"

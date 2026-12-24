@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
-    paths-ignore: ['**.md', 'extension/**', 'tests/test_extension.py']
+    paths-ignore: ['**.md', 'tests/test_extension.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,10 +31,20 @@ jobs:
         run: python3 tests/crash_save.py
       - name: Open the app like a user would
         run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
+      - name: Does macOS accept the Safari extension?
+        run: |
+          APPEX="$PWD/build/arm64/Haul.app/Contents/PlugIns/Haul Safari.appex"
+          codesign -d --entitlements - "$APPEX" 2>&1 | grep -q app-sandbox
+          nm -u "$APPEX/Contents/MacOS/HaulSafari" | grep -q _NSExtensionMain
+          python3 -m json.tool "$APPEX/Contents/Resources/manifest.json" >/dev/null
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$PWD/build/arm64/Haul.app"
+          pluginkit -a "$APPEX"; sleep 3
+          pluginkit -m -v -p com.apple.Safari.web-extension | tee found.txt
+          grep -q io.github.zubaerahmed13.haul.safari found.txt
       - name: Build for Intel
         run: mac/build.sh x86_64
       - name: Check that the seal is unbroken
-        run: codesign --verify --strict build/arm64/Haul.app && codesign --verify --strict build/x86_64/Haul.app
+        run: codesign --verify --deep --strict build/arm64/Haul.app && codesign --verify --deep --strict build/x86_64/Haul.app
       - uses: actions/upload-artifact@v4
         with: {name: mac, path: dist/*.dmg, compression-level: 0}
       - uses: actions/upload-artifact@v4
@@ -57,6 +67,8 @@ jobs:
           $dir = "$env:LOCALAPPDATA\Programs\Haul"
           if (-not (Test-Path "$dir\app\app.py")) { throw 'Not installed' }
           if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\Haul.lnk")) { throw 'No Start menu entry' }
+          if (-not (Test-Path 'HKCU:\Software\Classes\haul\shell\open\command')) { throw 'haul:// is not registered' }
+          if (-not (Test-Path "$dir\app\extension\manifest.json")) { throw 'No browser extension' }
           "HAUL_DIR=$dir" >> $env:GITHUB_ENV
       - name: Test the installed app
         shell: pwsh

@@ -1,6 +1,7 @@
 // The Mac window around Haul. It starts the Python part inside the app,
 // shows its interface, and stops it again when you quit.
 import Cocoa
+import SafariServices
 import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -12,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var signIn: SignInWindow?
     private var browser: BrowserWindow?
     private var netAllowed = false
+    private var ready = false
+    private var waitingLink: String?
 
     private var data: URL {
         if let custom = ProcessInfo.processInfo.environment["HAUL_DATA"] { return URL(fileURLWithPath: custom) }
@@ -121,6 +124,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         while p.isRunning && Date() < limit { usleep(50_000) }
     }
 
+    // MARK: haul:// links from the browser extension and the bookmark
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        for url in urls where url.scheme?.lowercased() == "haul" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            if let link = items?.first(where: { $0.name == "url" })?.value, link.hasPrefix("http") { waitingLink = link }
+        }
+        passLink()
+    }
+
+    private func passLink() {
+        guard ready, let link = waitingLink, let json = try? JSONSerialization.data(withJSONObject: [link]),
+              let text = String(data: json, encoding: .utf8) else { return }
+        waitingLink = nil
+        web.evaluateJavaScript("haulOpen(\(text)[0]); 0", completionHandler: nil)
+    }
+
+    private func showSafariSettings() {
+        SFSafariApplication.showPreferencesForExtension(withIdentifier: "io.github.zubaerahmed13.haul.safari") { error in
+            guard error != nil else { return }
+            DispatchQueue.main.async {
+                self.web.evaluateJavaScript("toast('Safari does not show Haul yet. Do steps 1 and 2 first, then click again.'); 0", completionHandler: nil)
+            }
+        }
+    }
+
     // MARK: signing in to websites
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -136,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
             return
         }
+        if action == "safari" { return showSafariSettings() }
         guard netAllowed || action == "signout" else { return }
         if action == "browse" {
             if browser == nil {
@@ -168,6 +200,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            self.ready = true
+            self.passLink()
+        }
         if let page = ProcessInfo.processInfo.environment["HAUL_TEST_PAGE"], let out = ProcessInfo.processInfo.environment["HAUL_TEST_OUT"] {
             browser = BrowserWindow(hook: Bundle.main.resourceURL!.appendingPathComponent("app/grab.js"), file: data.appendingPathComponent("cookies.txt")) { _ in }
             browser?.test(page) { found in

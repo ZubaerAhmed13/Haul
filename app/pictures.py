@@ -11,7 +11,7 @@ PROFILE_KINDS = {'user', 'posts', 'reels', 'photos', 'timeline', 'media', 'profi
                  'section', 'tweets', 'album', 'set'}
 
 
-def setup(spec, cookie_text, proxy):
+def setup(spec, cookie_text, proxy, cookie_file):
     """Point gallery-dl at the same connection and sign-in as everything else."""
     from gallery_dl import config
     config.clear()
@@ -27,7 +27,7 @@ def setup(spec, cookie_text, proxy):
     host = urllib.parse.urlsplit(spec['url']).hostname or ''
     base = '.'.join(host.split('.')[-2:])
     if any(base in line.split('\t')[0] for line in cookie_text.splitlines()):
-        options['cookies'] = os.path.join(spec['data'], 'cookies.txt')
+        options['cookies'] = cookie_file
     elif spec['settings'].get('browser'):
         options['cookies'] = [spec['settings']['browser']]
     for key, value in options.items():

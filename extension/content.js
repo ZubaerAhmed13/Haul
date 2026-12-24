@@ -42,15 +42,16 @@
     #get:hover{background:#1c5fb0}#get:disabled{opacity:.7}
     svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
     #note{position:fixed;right:18px;bottom:18px;width:min(340px,calc(100vw - 36px));background:#0f2a4d;color:#fff;border-radius:10px;padding:13px 15px;box-shadow:0 6px 24px rgb(0 0 0/.4)}
-    #note p{margin:0;padding-right:26px;overflow-wrap:anywhere}#note small{display:block;font-weight:400;font-size:13px;color:#c3d3e8;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #note p{margin:0;padding-right:26px;overflow-wrap:anywhere}#note small{display:block;font-weight:400;font-size:13px;color:#c3d3e8;margin-top:3px;overflow-wrap:anywhere;max-height:5.4em;overflow:hidden}
     #note.bad p{color:#ffb3c4}
     #bar{height:6px;background:#0a1829;border-radius:3px;margin-top:10px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:#7db4f5;transition:width .4s}
+    #do{display:block;margin-top:10px;background:#7db4f5;color:#0b1c33;border-radius:7px;padding:8px 13px}#do:hover{background:#a3cbf8}
     #close{position:absolute;top:8px;right:8px;background:none;color:#c3d3e8;width:28px;height:28px;border-radius:6px;font-size:18px;line-height:1}#close:hover{background:#1c3d66}
     :focus-visible{outline:2px solid #ff8ba7;outline-offset:2px}[hidden]{display:none!important}
     @media(prefers-reduced-motion:reduce){#bar i{transition:none}}
   </style>
   <button id="get" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Download</span></button>
-  <div id="note" role="status" hidden><p></p><small></small><div id="bar"><i></i></div><button id="close" aria-label="Close">×</button></div>`
+  <div id="note" role="status" hidden><p></p><small></small><div id="bar"><i></i></div><button id="do" hidden></button><button id="close" aria-label="Close">×</button></div>`
   const $ = id => root.getElementById(id), get = $('get'), note = $('note')
   for (const type of ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'keydown', 'keyup']) host.addEventListener(type, e => e.stopPropagation())
   function layer(on) {
@@ -88,14 +89,31 @@
     const video = describe(current)
     get.disabled = true; say('Sending to Haul', '')
     const r = await ask({ do: 'video', video })
-    get.disabled = false; follow(r)
+    get.disabled = false
+    r.off ? open(() => ask({ do: 'video', video })) : follow(r)
+  }
+  /** Haul is closed: offer to open it, then carry on by itself. */
+  function open(again) {
+    const me = ++watching
+    say('Haul isn’t open.', 'Your download starts as soon as it is.', true)
+    offer('Open Haul', async () => {
+      say('Opening Haul', 'Allow it if the browser asks.'); ask({ do: 'launch' })
+      for (let i = 0; i < 30 && me === watching; i++) {
+        await new Promise(f => setTimeout(f, 1500))
+        const r = await again()
+        if (me !== watching) return
+        if (!r.off) return follow(r)
+      }
+      if (me === watching) say('Haul did not open. Start it yourself, then click Download again.', '', true)
+    })
   }
 
   /* the message */
   const ask = async m => { try { return await chrome.runtime.sendMessage(m) || { error: 'No answer. Reload this page and try again.' } } catch { return { error: 'The extension was updated. Reload this page and try again.' } } }
   let watching = 0
+  function offer(text, f) { const b = $('do'); b.hidden = false; b.textContent = text; b.onclick = e => { if (e.isTrusted) f() } }
   function say(text, small, bad, part) {
-    layer(true); note.hidden = false; note.className = bad ? 'bad' : ''
+    $('do').hidden = true; layer(true); note.hidden = false; note.className = bad ? 'bad' : ''
     note.querySelector('p').textContent = text; const s = note.querySelector('small'); s.textContent = small || ''; s.hidden = !small
     $('bar').hidden = part == null; if (part != null) $('bar').firstChild.style.width = Math.round(part * 100) + '%'
   }
@@ -111,6 +129,10 @@
       const s = await ask({ do: 'status', id: r.id })
       if (me !== watching) return
       if (s.gone) return close()
+      if (s.error && s.site) {
+        say(`${s.site} seems to want a sign-in.`, `Haul can use the sign-in you have for ${s.site} in this browser. It stays on this computer.`, true)
+        return offer(`Use my ${s.site} sign-in`, async () => { say('Passing on your sign-in', s.title); follow(await ask({ do: 'signin', id: r.id })) })
+      }
       if (s.error) { if (s.status !== 'waiting' || ++sure > 2) return say(s.error, s.title, true); continue }
       if (s.vpn) say('Waiting for your VPN', s.title)
       else if (s.status === 'done') { say('Saved. You’ll find it in Haul.', s.title); setTimeout(() => me === watching && close(), 6000); return }
@@ -119,5 +141,8 @@
       else say(s.status === 'paused' ? 'Paused in Haul' : s.status === 'queued' ? 'Waiting for its turn' : 'Getting ready', s.title)
     }
   }
-  chrome.runtime.onMessage.addListener(m => { if (m.show && window === top) follow(m.show) })
+  // Safari only: what the page's own watcher has seen.
+  document.addEventListener('haul-media', e => { try { ask({ do: 'media', item: JSON.parse(e.detail) }) } catch {} })
+  document.dispatchEvent(new CustomEvent('haul-hello'))
+  chrome.runtime.onMessage.addListener(m => { if (m.show && window === top) m.show.off ? say('Haul isn’t open. Open it, then try again.', '', true) : follow(m.show) })
 })()

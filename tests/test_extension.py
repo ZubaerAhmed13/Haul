@@ -1,6 +1,7 @@
 """The browser extension in a real Chromium with a real, running Haul.
 
-Usage: python tests/test_extension.py <python that runs Haul> <path to app.py>   (needs playwright, websockets and ffmpeg)
+Usage: python tests/test_extension.py <python that runs Haul> <path to app.py> [--safari]
+--safari tries the Safari version of the code, with a stand-in for the part inside Haul.app.   (needs playwright, websockets and ffmpeg)
 """
 import base64
 import json
@@ -19,8 +20,27 @@ from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
 PY, APP = sys.argv[1:3]
-EXT = Path(__file__).resolve().parent.parent / 'extension'
+SAFARI = '--safari' in sys.argv
 ROOT = Path(tempfile.mkdtemp())
+EXT = Path(__file__).resolve().parent.parent / 'extension'
+if SAFARI:
+    subprocess.run([sys.executable, str(EXT / 'make_safari.py'), str(ROOT / 'safari')], check=True)
+    EXT = ROOT / 'safari'
+STAND_IN = """#!%s
+import json, struct, sys, urllib.request, urllib.error
+size = struct.unpack('=I', sys.stdin.buffer.read(4))[0]
+m = json.loads(sys.stdin.buffer.read(size))
+r = urllib.request.Request(m['url'], (m.get('body') or '').encode() or None, m['headers'], method=m['method'])
+try:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=m['wait'] / 1000) as a:
+        out = {'status': a.status, 'text': a.read().decode()}
+except urllib.error.HTTPError as e:
+    out = {'status': e.code, 'text': e.read().decode()}
+except Exception as e:
+    out = {'error': str(e)}
+b = json.dumps(out).encode()
+sys.stdout.buffer.write(struct.pack('=I', len(b)) + b)
+""" % sys.executable
 M, DATA, OUT = ROOT / 'media', ROOT / 'data', ROOT / 'out'
 M.mkdir()
 DATA.mkdir()
@@ -52,6 +72,7 @@ PAGES = {
     '/plain': '<title>Plain</title>' + STYLE + '<video src="/film.webm" muted autoplay loop></video>',
     '/outer': '<title>Outer page</title>' + STYLE + '<iframe src="http://localhost:%d/inner"></iframe>',
     '/inner': '<title>Inner</title><style>body{margin:0}video{width:640px;height:360px}</style><video src="/guarded/film.webm" muted autoplay loop></video>',
+    '/members': '<title>Members</title>' + STYLE + '<video src="/login/film.webm" muted autoplay loop></video>',
     '/locked': '<title>Locked</title>' + STYLE + BLOB % ('["/locked.m3u8"]', 'data/film'),
 }
 
@@ -74,6 +95,8 @@ class Site(BaseHTTPRequestHandler):
             return self.send(200, 'text/html', PAGES[path].replace('%d', str(port)).encode())
         if path.startswith('/guarded/') and '/inner' not in (self.headers.get('Referer') or '') and 'localhost' not in (self.headers.get('Referer') or ''):
             return self.send(403, 'text/plain', b'no')
+        if path.startswith('/login/') and 'sessionid=abc' not in (self.headers.get('Cookie') or ''):
+            return self.send(401, 'text/plain', b'log in')
         f = M / (path.rsplit('/', 1)[-1] + ('.webm' if path.startswith('/data/') else ''))
         if not f.is_file():
             return self.send(404, 'text/plain', b'')
@@ -160,6 +183,13 @@ with sync_playwright() as p:
     ctx.route('https://www.instagram.com/**', lambda r: r.fulfill(content_type='text/html', body=FEED))
     page = ctx.new_page()
     ident = worker.url.split('/')[2]
+    if SAFARI:
+        (ROOT / 'stand_in.py').write_text(STAND_IN)
+        (ROOT / 'stand_in.py').chmod(0o755)
+        hosts = ROOT / 'profile' / 'NativeMessagingHosts'
+        hosts.mkdir(exist_ok=True)
+        (hosts / 'haul.json').write_text(json.dumps({'name': 'haul', 'description': 'test', 'path': str(ROOT / 'stand_in.py'), 'type': 'stdio',
+                                                     'allowed_origins': [f'chrome-extension://{ident}/']}))
     # The layer is closed to pages and to this test, so read it through the accessibility tree and click by position.
     cdp = ctx.new_cdp_session(page)
 
@@ -222,6 +252,50 @@ with sync_playwright() as p:
     click(nth=1)
     check('finds Haul again after a restart, and says it waits for the VPN', message('Waiting for your VPN', 15), texts())
     check('feed: takes the post under the mouse', jobs()[0]['url'] == 'https://www.instagram.com/user2/p/CODE2xyz/', jobs()[0]['url'])
+    haul.terminate()
+    haul.wait(20)
+    (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False}))
+    (DATA / 'jobs.json').write_text(json.dumps([j for j in jobs() if j['status'] == 'done']))
+
+    # Haul is closed: the message offers to open it, and the download carries on by itself
+    page.goto(B + '/plain')
+    click()
+    check('offers to open Haul', message('^Open Haul$', 15), texts())
+    page.screenshot(path=str(ROOT / 'offer.png'))
+    before = len(jobs())
+
+    def press(name):
+        node = next(n for n in cdp.send('Accessibility.getFullAXTree')['nodes'] if n.get('name', {}).get('value') == name and n['role']['value'] == 'button')
+        q = cdp.send('DOM.getBoxModel', {'backendNodeId': node['backendDOMNodeId']})['model']['content']
+        page.mouse.click((q[0] + q[2]) / 2, (q[1] + q[5]) / 2)
+
+    press('Open Haul')
+    boot()
+    check('and carries on by itself', message('^Saved', 30) and len(jobs()) == before + 1, texts())
+
+    # The browser is still asking whether haul:// may be opened, which a person would answer.
+    page = ctx.new_page()
+    cdp = ctx.new_cdp_session(page)
+
+    # a video only for signed-in people, with a sign-in in this browser
+    ctx.add_cookies([{'name': 'sessionid', 'value': 'abc', 'domain': '127.0.0.1', 'path': '/', 'httpOnly': True}])
+    page.goto(B + '/members')
+    click()
+    if message('Use my .* sign-in', 25):
+        page.screenshot(path=str(ROOT / 'signin.png'))
+        press(next(t for t in texts() if re.search('^Use my .* sign-in$', t)))
+        check('uses the sign-in after one click', message('^Saved', 30), texts())
+    else:
+        page.screenshot(path=str(ROOT / 'signin.png'))
+        check('offers the sign-in of this browser', False, (texts(), jobs()[0]))
+    page.goto(B + '/members?again')
+    click()
+    check('remembers that for this site', message('^Saved', 30) and not message('Use my', 0.5), texts())
+    state = json.loads((DATA / 'browsers.json').read_text())
+    check('Haul knows the browser is connected', ('Safari' if SAFARI else 'Chrome') in state, state)
+    (haul.terminate(), haul.wait(20))
+    (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False, 'vpn_only': True}))
+    boot()
 
     def popup(address):
         page.goto(address)

@@ -223,6 +223,23 @@ try:
     check('works after signing in', j['status'] == 'done' and api('state')['signed'], j.get('error'))
     check('sign-in file unchanged', 'sessionid' in (DATA / 'cookies.txt').read_text())
 
+    # a sign-in handed over by the browser extension, for one download only
+    (DATA / 'cookies.txt').unlink()
+    cookies = [{'domain': '127.0.0.1', 'path': '/', 'name': 'sessionid', 'value': 'abc', 'httpOnly': True}]
+    j = wait(add(B + '/signin/clip.mp4'))
+    check('sign-in is gone', j['status'] == 'error', j)
+    api('cookies', {'id': j['id'], 'cookies': cookies})
+    j = wait(j['id'])
+    check('sign-in from the browser works', j['status'] == 'done' and 'cookies' not in j, j.get('error'))
+    api('add', {'items': [{'url': B + '/signin/clip.mp4', 'cookies': cookies}], 'opts': {}})
+    j = wait(api('state')['jobs'][0]['id'])
+    check('and right from the start', j['status'] == 'done', j.get('error'))
+    time.sleep(0.5)
+    check('it is deleted afterwards', not list((DATA / 'signins').glob('*')))
+    state = api('state')
+    placed = DATA / 'Haul Browser Extension' / 'manifest.json'
+    check('extension folder is ready', placed.exists() and json.loads(placed.read_text())['version'] == state['extension'], state['extension'])
+
     # VPN only: a pretend VPN with its own address, 127.0.0.2
     clients = lambda: json.load(open_url(B + '/_clients/'))
     outside = lambda seen: [c for c in seen if c[0] != '127.0.0.2']

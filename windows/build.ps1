@@ -21,6 +21,8 @@ foreach ($d in 'Lib\EXTERNALLY-MANAGED', 'include', 'tcl', 'libs', 'Lib\test', '
 }
 Copy-Item -Recurse app "$out\app"
 New-Item -ItemType File "$out\app\packaged" | Out-Null
+Copy-Item -Recurse extension "$out\app\extension"
+Remove-Item "$out\app\extension\make_safari.py"
 Copy-Item windows\haul.ico "$out\haul.ico"
 & $py -m compileall -q "$out\python\Lib" "$out\app" | Out-Null
 

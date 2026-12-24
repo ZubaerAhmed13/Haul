@@ -8,6 +8,13 @@
 
 **Windows:** open the file. If "Windows protected your PC" appears, click More info, then Run anyway.
 
+**New in 1.2**
+- The Download button for your browser is now part of Haul: Settings, Download button in your browser. For Chrome, Edge, Brave and, on the Mac, Safari
+- Haul keeps the extension up to date by itself
+- When a site wants a sign-in, one click passes on the one you already have in that browser
+- The extension can open Haul if it is closed, and then carries on
+- If you installed the separate extension 1.0 by hand, remove it first
+
 **New in 1.1**
 - Instagram photo posts and albums, not only videos
 - Whole profiles: all photos and videos, or the newest 25, 100 or 500

@@ -7,12 +7,27 @@ const PORTS = Array.from({ length: 10 }, (_, i) => 47653 + i)
 class Off extends Error {}
 let link = null
 
+// Safari does not let extensions reach a program on this computer directly; there the part inside Haul.app passes it on.
+const SAFARI = !chrome.webRequest && !!chrome.runtime.sendNativeMessage
+const BROWSER = SAFARI ? 'Safari' : /Edg\//.test(navigator.userAgent) ? 'Edge' : navigator.brave ? 'Brave' : 'Chrome'
+const MINE = chrome.runtime.getManifest().version
+
+async function http(url, { method = 'GET', headers = {}, body, wait = 15000 } = {}) {
+  headers = { ...headers, 'X-Haul-Extension': `${BROWSER} ${MINE}` }
+  if (SAFARI) {
+    const r = await chrome.runtime.sendNativeMessage('haul', { url, method, headers, body, wait })
+    if (!r || r.error) throw new Error(r?.error || 'no answer')
+    return { status: r.status, text: r.text }
+  }
+  const r = await fetch(url, { method, headers, body, credentials: 'omit', signal: AbortSignal.timeout(wait) })
+  return { status: r.status, text: await r.text() }
+}
+
 async function connect() {
   const tries = PORTS.map(async port => {
     const base = `http://127.0.0.1:${port}`
-    const r = await fetch(base + '/ping', { signal: AbortSignal.timeout(1500), credentials: 'omit' })
-    if ((await r.json()).app !== 'haul') throw new Error('something else')
-    const page = await (await fetch(base + '/', { signal: AbortSignal.timeout(3000), credentials: 'omit' })).text()
+    if (JSON.parse((await http(base + '/ping', { wait: 1500 })).text).app !== 'haul') throw new Error('something else')
+    const page = (await http(base + '/', { wait: 3000 })).text
     const token = /TOKEN = '([\w-]+)'/.exec(page)?.[1]
     if (!token) throw new Error('no key')
     return { base, token }
@@ -25,17 +40,27 @@ async function api(path, body) {
     if (!link) await connect()
     let r
     try {
-      r = await fetch(`${link.base}/api/${path}`, { method: body ? 'POST' : 'GET', credentials: 'omit', headers: { 'X-Token': link.token }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000) })
+      r = await http(`${link.base}/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'X-Token': link.token }, body: body && JSON.stringify(body) })
     } catch (e) {
       link = null
       if (again || body) throw new Off('Haul is not open')
       continue
     }
     if ([403, 404].includes(r.status) && !again) { link = null; continue }  // Haul was restarted and has a new key
-    const answer = await r.json()
-    if (!r.ok) throw new Error(answer.error || 'Haul could not do that')
+    const answer = JSON.parse(r.text)
+    if (r.status !== 200) throw new Error(answer.error || 'Haul could not do that')
     return answer
   }
+}
+
+/** Haul keeps the extension's folder up to date. Load the new version once it is there. */
+async function renew(state) {
+  if (SAFARI || !state.extension || state.extension === MINE) return
+  const [a, b] = [state.extension, MINE].map(v => v.split('.').map(Number))
+  if ((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) <= 0) return
+  if ((await chrome.storage.local.get('renewed')).renewed === state.extension) return  // this copy lives elsewhere
+  await chrome.storage.local.set({ renewed: state.extension })
+  chrome.runtime.reload()
 }
 
 /* ------------------------------------------------- what the open tabs load */
@@ -90,6 +115,17 @@ if (chrome.webRequest) {
     if (d.type === 'main_frame') forget(d.tabId)
     else if (EMBED.test(d.url)) remember(d.tabId, { url: d.url.split('?')[0], kind: 'embed', at: Date.now() })
   }, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] })
+}
+if (!chrome.webRequest) {
+  chrome.tabs.onUpdated.addListener((id, info) => { if (info.status === 'loading') forget(id) })
+  const watcher = { id: 'watch', js: ['grab.js'], matches: ['http://*/*', 'https://*/*'], world: 'MAIN', runAt: 'document_start', allFrames: true }
+  chrome.scripting.getRegisteredContentScripts({ ids: ['watch'] }).then(x => x.length || chrome.scripting.registerContentScripts([watcher])).catch(e => console.warn(e))
+}
+/** Safari only: a page reports what it loaded. It could report anything, so this is only ever a suggestion. */
+function reported(tab, m) {
+  if (chrome.webRequest || !/^https?:/.test(m?.url || '') || m.url.length > 6000 || known(tab.url)) return
+  const kind = ['m3u8', 'mpd'].includes(m.kind) ? m.kind : 'file'
+  remember(tab.id, { url: m.url, kind, ref: /^https?:/.test(m.ref || '') ? m.ref : tab.url, size: 0, sound: ['mp3', 'm4a'].includes(m.kind), at: Date.now() })
 }
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.url && !info.status) forget(id, Date.now() - 3000) })  // pages that change without loading
 chrome.tabs.onRemoved.addListener(id => change(() => chrome.storage.session.remove(key(id))))
@@ -167,31 +203,49 @@ async function quality() {
   const saved = (await chrome.storage.local.get('quality')).quality
   return saved || 'haul'
 }
+/* The sign-in of this browser, only for sites where you agreed to it. */
+const siteOf = url => { try { const name = new URL(url).hostname, h = name.split('.'); if (/^[\d.]+$/.test(name)) return name; return h.slice(/^(co|com|org|net|gov|ac)$/.test(h.at(-2)) && h.at(-1).length === 2 ? -3 : -2).join('.') } catch { return '' } }
+async function cookiesFor(url) {
+  const site = siteOf(url), all = await chrome.cookies.getAll({ domain: site })
+  return all.slice(0, 200).map(c => ({ domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly, until: c.expirationDate || 0, name: c.name, value: c.value }))
+}
+const agreed = async site => ((await chrome.storage.local.get('signins')).signins || []).includes(site)
+async function useSignIn(id) {
+  const job = (await api('state')).jobs.find(j => j.id === id)
+  if (!job) throw new Error('That download is no longer in Haul.')
+  const site = siteOf(job.url), cookies = await cookiesFor(job.url)
+  if (!cookies.length) throw new Error(`You are not signed in to ${site} in this browser. Sign in there, then try again.`)
+  const { signins = [] } = await chrome.storage.local.get('signins')
+  await chrome.storage.local.set({ signins: [...new Set([...signins, site])] })
+  await api('cookies', { id, cookies })
+  return { id, title: job.title }
+}
+
 async function start(pick) {
   const state = await api('state')
   const [major, minor] = (state.version || '1.0').split('.').map(Number)
-  if (major < 1 || (major === 1 && minor < 1)) throw new Error('This needs Haul 1.1 or newer. Install the newest Haul first.')
+  if (major < 1 || (major === 1 && minor < 2)) throw new Error('This needs Haul 1.2 or newer. Install the newest Haul first.')
   const s = state.settings, q = await quality()
   const opts = { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor }
   if (q === 'mp3') Object.assign(opts, { mode: 'audio', audio: 'mp3' })
   else if (q !== 'haul') Object.assign(opts, { mode: 'video', res: +q })
   const item = { url: pick.url, kind: 'video', title: pick.title }
   if (pick.ref) Object.assign(item, { ref: pick.ref, agent: pick.agent })
+  if (await agreed(siteOf(pick.url))) item.cookies = await cookiesFor(pick.url)
   const before = new Set(state.jobs.map(j => j.id))
   await api('add', { items: [item], opts })
   const job = (await api('state')).jobs.find(j => !before.has(j.id) && j.url === pick.url)
   return { id: job?.id, title: pick.title }
 }
 
-const WAIT = { off: 'Haul isn’t open. Open the Haul app, then click Download again.' }
-const explain = e => e instanceof Off ? { off: true, error: WAIT.off } : { error: e.message }
+const explain = e => e instanceof Off ? { off: true, error: 'Haul isn’t open.' } : { error: e.message }
 
 async function status(id) {
   const s = await api('state'), j = s.jobs.find(x => x.id === id)
   if (!j) return { gone: true }
+  const needs = ['login', 'refused'].includes(j.error?.code) && j.status === 'error'
   const paused = s.settings.vpn_only && !s.protected && j.status === 'queued'
-  const sign = j.error?.code === 'login' ? ' Open Haul, then Settings, and sign in to the site there.' : ''
-  return { status: j.status, title: j.title, part: j.total ? j.done / j.total : null, done: j.done, count: j.count, stage: j.stage, vpn: paused, error: ['error', 'waiting'].includes(j.status) ? (j.error?.message || 'The download failed.') + sign : null }
+  return { status: j.status, title: j.title, part: j.total ? j.done / j.total : null, done: j.done, count: j.count, stage: j.stage, vpn: paused, error: ['error', 'waiting'].includes(j.status) ? j.error?.message || 'The download failed.' : null, site: needs && !await agreed(siteOf(j.url)) ? siteOf(j.url) : null }
 }
 
 async function fromPage(tab, video) {
@@ -207,16 +261,19 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
   const jobs = {
     video: async () => fromPage(await chrome.tabs.get(from.tab.id), m.video),
     status: () => status(m.id),
+    signin: () => useSignIn(m.id),
+    launch: async () => { await chrome.tabs.update(from.tab?.id ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id, { url: 'haul://open' }); return {} },
+    media: async () => { reported(from.tab, m.item); return {} },
     // the popup only
     look: async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
       if (!/^https?:/.test(tab?.url || '')) return { note: 'nothing' }
       return { ...await decide(tab, await onScreen(tab.id)), title: clean(tab.title) }
     },
-    state: async () => { const s = await api('state'); return { jobs: s.jobs.slice(0, 4), vpn: s.settings.vpn_only && !s.protected, base: link.base } },
+    state: async () => { const s = await api('state'); renew(s); return { jobs: s.jobs.slice(0, 4), vpn: s.settings.vpn_only && !s.protected, base: link.base } },
     start: () => start(m.pick),
   }
-  if (inPage && !['video', 'status'].includes(m.do)) return
+  if (inPage && !['video', 'status', 'signin', 'launch', 'media'].includes(m.do)) return
   jobs[m.do]?.().then(reply, e => reply(explain(e)))
   return true
 })
@@ -224,6 +281,7 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
 /* --------------------------------------------------------- right-click menu */
 
 chrome.runtime.onInstalled.addListener(async () => {
+  api('state').catch(() => {})  // lets Haul show that the browser is connected
   await chrome.contextMenus.removeAll()
   chrome.contextMenus.create({ id: 'link', title: 'Download link with Haul', contexts: ['link'] })
   chrome.contextMenus.create({ id: 'image', title: 'Download picture with Haul', contexts: ['image'] })

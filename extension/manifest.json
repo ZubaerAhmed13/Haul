@@ -2,13 +2,46 @@
   "manifest_version": 3,
   "name": "Haul: download this video",
   "short_name": "Haul",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Puts a Download button on videos and sends them to the Haul app on this computer.",
   "minimum_chrome_version": "120",
-  "permissions": ["webRequest", "storage", "contextMenus", "scripting"],
-  "host_permissions": ["<all_urls>"],
-  "background": { "service_worker": "background.js", "type": "module" },
-  "content_scripts": [{ "matches": ["http://*/*", "https://*/*"], "js": ["sites.js", "content.js"], "all_frames": true, "run_at": "document_idle" }],
-  "action": { "default_popup": "popup.html", "default_title": "Download with Haul" },
-  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+  "permissions": [
+    "webRequest",
+    "storage",
+    "contextMenus",
+    "scripting",
+    "cookies"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "sites.js",
+        "content.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Download with Haul"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqK6UX105tdXETwBGJHiVRM/Pp1Mtsz+i4XziYtRhWwd/H5/TFFaIaYGi3MEEM+idtBfiucJH/3Q8tU/W7rgGKQwNIRjuRc+s8XVo832gy0shbvACMVFUK5h155Cp+2s3PmP2K7f3H+C/0/0c8bYsiubepdwXz+qIKrrH5A1fHtWOhcUkYQWW0+G/vPOAkPp+e3W57VD/wX4McdoJE4cMZ/6mBZ34PjAf4Y3NerZZSdEhdaWQ5BYGt+yMeZDT5bJgnByNAYtGx2Jh5rS5eFMR1RCcP/yTv/ZekHDofJ64AQDL/afe/gtEdfYiiDNIPFgtwplLhMldljzTaKxnq/E65wIDAQAB"
 }

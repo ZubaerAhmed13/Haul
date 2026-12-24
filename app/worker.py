@@ -461,10 +461,15 @@ def proxy_of(s):
     return re.sub(r'^socks5://', 'socks5h://', s.get('proxy') or '')
 
 
+def cookie_file(spec):
+    own = spec.get('cookies')  # handed over by the browser extension for this one download
+    return own if own and os.path.exists(own) else os.path.join(spec['data'], 'cookies.txt')
+
+
 def site_cookies(spec):
-    """Sign-ins made in Haul's own window."""
+    """Sign-ins made in Haul's own window, or passed on by the browser."""
     try:
-        with open(os.path.join(spec['data'], 'cookies.txt'), encoding='utf-8') as f:
+        with open(cookie_file(spec), encoding='utf-8') as f:
             return f.read()
     except OSError:
         return ''
@@ -569,7 +574,7 @@ def clean_name(text):
 
 def use_picture_engine(spec):
     import pictures
-    pictures.setup(spec, site_cookies(spec), proxy_of(spec['settings']))
+    pictures.setup(spec, site_cookies(spec), proxy_of(spec['settings']), cookie_file(spec))
     return pictures
 
 
