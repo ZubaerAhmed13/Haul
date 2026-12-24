@@ -82,3 +82,16 @@ def vpn_ip():
             _known.clear()
         _known[ip] = is_tunnel(ip)
     return ip if _known[ip] else None
+
+
+def tor_port():
+    """The port of Tor Browser (9150) or of Tor itself (9050), if it runs and speaks SOCKS5."""
+    for port in map(int, os.environ.get('HAUL_TEST_TOR', '9150,9050').split(',')):
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=2) as s:
+                s.sendall(b'\x05\x01\x00')
+                if s.recv(2) == b'\x05\x00':
+                    return port
+        except OSError:
+            pass
+    return None

@@ -29,6 +29,8 @@ jobs:
         run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_profile.py
       - name: Crash while saving
         run: python3 tests/crash_save.py
+      - name: Unpacking and updating
+        run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_archive.py && python3 tests/test_update.py build/arm64/Haul.app/Contents/Resources/python/bin/python3
       - name: Open the app like a user would
         run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
       - name: Does macOS accept the Safari extension?

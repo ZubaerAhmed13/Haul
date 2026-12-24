@@ -8,6 +8,13 @@
 
 **Windows:** open the file. If "Windows protected your PC" appears, click More info, then Run anyway.
 
+**New in 1.3**
+- Unpacks ZIP and other archives after downloading
+- When everything is done: sleep, shut down or quit
+- Haul finds and installs its own new versions
+- Security: sign-ins are encrypted, websites and other extensions can't reach Haul, links can't lead into your home network
+- Privacy: website names are looked up inside the VPN, downloads through Tor, no web address inside finished files, one button for the strictest settings
+
 **New in 1.2**
 - The Download button for your browser is now part of Haul: Settings, Download button in your browser. For Chrome, Edge, Brave and, on the Mac, Safari
 - Haul keeps the extension up to date by itself

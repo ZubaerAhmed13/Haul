@@ -19,5 +19,6 @@
   <key>NSDownloadsFolderUsageDescription</key><string>Haul saves your downloads in this folder.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Haul saves your downloads in this folder.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Haul saves your downloads in this folder.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Haul can shut down your Mac when all downloads are done, if you choose that.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 </dict></plist>

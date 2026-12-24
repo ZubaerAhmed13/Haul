@@ -23,7 +23,7 @@ function draw() {
   if (d.note === 'locked') kids.push(el('p', { className: 'bad' }, 'This video is copy-protected, so it can’t be downloaded.'))
   if (d.note === 'many') {
     kids.push(el('p', {}, 'This page shows more than one post. Open the one you want, or let Haul show you what is here.'))
-    kids.push(el('button', { id: 'go', onclick: async () => { const s = await ask({ do: 'state' }); if (s.base) chrome.tabs.create({ url: `${s.base}/?add=${encodeURIComponent(d.url)}` }) } }, 'Choose in Haul'))
+    kids.push(el('button', { id: 'go', onclick: async e => { const b = e.target, r = await ask({ do: 'offer', url: d.url }); b.textContent = r.error || 'Look in the Haul window' } }, 'Choose in Haul'))
   }
   if (d.pick) {
     kids.push(el('p', {}, WHAT[d.pick.what] + (d.pick.length ? ` Length ${clock(d.pick.length)}.` : '')))

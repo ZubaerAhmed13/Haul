@@ -333,6 +333,23 @@ def load_ytdlp():
             raise RuntimeError('VPN_FFMPEG')
         FFmpegFD.real_download = refuse
 
+    if GUARD:
+        try:
+            from yt_dlp.networking._curlcffi import CurlCFFIRH
+            GUARD.guard_curl(CurlCFFIRH)
+        except ImportError:
+            pass
+
+    # A finished file does not say which web page it came from.
+    from yt_dlp.postprocessor.ffmpeg import FFmpegMetadataPP
+    tags = FFmpegMetadataPP._get_metadata_opts
+
+    def without_address(self, info):
+        for opts in tags(self, info):
+            if not (len(opts) == 2 and re.match(r'(purl|comment)=', str(opts[1]))):
+                yield opts
+    FFmpegMetadataPP._get_metadata_opts = without_address
+
     # The small FFmpeg package has no ffprobe; ffmpeg itself can tell the length.
     original_duration = FFmpegPostProcessor._get_real_video_duration
 
@@ -410,6 +427,7 @@ def load_ytdlp():
 
 
 CONNECTIONS = 16
+GUARD = None
 PRIVATE = False  # traffic is tied to a VPN or a SOCKS proxy
 
 
@@ -461,18 +479,9 @@ def proxy_of(s):
     return re.sub(r'^socks5://', 'socks5h://', s.get('proxy') or '')
 
 
-def cookie_file(spec):
-    own = spec.get('cookies')  # handed over by the browser extension for this one download
-    return own if own and os.path.exists(own) else os.path.join(spec['data'], 'cookies.txt')
-
-
 def site_cookies(spec):
-    """Sign-ins made in Haul's own window, or passed on by the browser."""
-    try:
-        with open(cookie_file(spec), encoding='utf-8') as f:
-            return f.read()
-    except OSError:
-        return ''
+    """Sign-ins made in Haul's own window, or passed on by the browser. They only ever exist in memory here."""
+    return spec.get('cookies') or ''
 
 
 def is_site(url):
@@ -574,7 +583,7 @@ def clean_name(text):
 
 def use_picture_engine(spec):
     import pictures
-    pictures.setup(spec, site_cookies(spec), proxy_of(spec['settings']), cookie_file(spec))
+    pictures.setup(spec, site_cookies(spec), proxy_of(spec['settings']))
     return pictures
 
 
@@ -817,6 +826,42 @@ def mark_downloaded(path):
         pass
 
 
+def mark_all(path):
+    """Unpacked files get the mark too, or Windows and macOS would no longer check them."""
+    if IS_MAC:
+        import subprocess
+        subprocess.run(['xattr', '-r', '-w', 'com.apple.quarantine', f'0081;{int(time.time()):x};Haul;', path], capture_output=True)
+    elif IS_WIN:
+        for root, _, files in os.walk(path) if os.path.isdir(path) else [(os.path.dirname(path), [], [os.path.basename(path)])]:
+            for n in files:
+                mark_downloaded(os.path.join(root, n))
+
+
+def finish_file(spec, final, unpack):
+    """Report a finished file, unpacked if wished. A bad archive never costs you the download."""
+    import archive
+    size, note, path, done = os.path.getsize(final), '', final, False
+    if unpack and (archive.can(final) or spec['task'] == 'unpack'):
+        emit('stage', text='Unpacking')
+        try:
+            path = archive.unpack(final, spec['tmp'], unique)
+            mark_all(path)
+            done = True
+            if spec['settings'].get('unpack_delete'):
+                os.remove(final)
+        except archive.Problem as e:
+            note = str(e)
+        except OSError as e:
+            print(repr(e), file=sys.stderr)
+            note = 'There is no space left to unpack this archive.' if e.errno == 28 else 'This archive could not be unpacked.'
+    emit('done', path=path, size=size, note=note, unpacked=done)
+
+
+def unpack_again(spec):
+    os.makedirs(spec['tmp'], exist_ok=True)
+    finish_file(spec, spec['path'], True)
+
+
 def download_file(spec, ydl, s):
     from yt_dlp.networking import Request
     resp, total = s['resp'], s['size']
@@ -864,7 +909,7 @@ def download_file(spec, ydl, s):
     final = unique(os.path.join(folder, s['name']))
     os.replace(part, final)
     mark_downloaded(final)
-    emit('done', path=final, size=os.path.getsize(final))
+    finish_file(spec, final, spec['settings'].get('unpack'))
 
 
 KINDS = {
@@ -1143,6 +1188,9 @@ ERRORS = [
      'The VPN connection dropped, so Haul stopped before anything went over your normal line.'),
     ('private', r'VPN_FFMPEG', "This kind of stream can't be kept inside the VPN or proxy, so Haul did not load it."),
     ('private', r'TORRENT_PROXY', 'Torrents would go around the proxy, so Haul did not start this one. Use a VPN instead.'),
+    ('local', r'LOCAL_NETWORK', 'This link leads into your own home network instead of the internet, so Haul stopped. Websites use this trick to attack routers.'),
+    ('private', r'PROXY_BYPASS', 'Something in this download would have gone around Tor or the proxy, so Haul stopped it.'),
+    ('dns', r'DNS_PRIVATE', "Haul couldn't look up the site inside your VPN, and it does not ask your internet provider instead. Try again, or choose another VPN server."),
     ('drm', r'\bDRM\b', "This video is copy-protected (DRM), so it can't be downloaded."),
     ('torrent', r'TORRENT_OFF', 'Torrents are switched off. Turn them on in Settings, then try again.'),
     ('cookies', r'could not (copy|find|decrypt).*cookie|cookies? database|failed to decrypt|Operation not permitted.*Cookies',
@@ -1164,7 +1212,7 @@ ERRORS = [
     ('network', r'timed? ?out|connection|resolve|getaddrinfo|network|unreachable|SSL|closed early|IncompleteRead',
      'The connection failed. Check your internet connection.'),
 ]
-RETRY = {'network', 'busy', 'other', 'vpn'}
+RETRY = {'dns', 'network', 'busy', 'other', 'vpn'}
 
 
 def explain(e):
@@ -1228,11 +1276,19 @@ def main():
     if spec.get('ffmpeg'):  # yt-dlp ignores ffmpeg_location when it cuts out a part, but it does search PATH
         os.environ['PATH'] = os.path.dirname(spec['ffmpeg']) + os.pathsep + os.environ.get('PATH', '')
     PRIVATE = bool(spec.get('bind')) or (spec['settings'].get('proxy') or '').startswith('socks')
+    if spec['settings'].get('tor'):
+        CONNECTIONS = min(CONNECTIONS, 4)  # Tor is run by volunteers
+    if spec['task'] != 'unpack':
+        import guard
+        global GUARD
+        GUARD = guard.Guard(spec.get('bind'), proxy_of(spec['settings']),
+                            guard.may_be_local(spec['url'], spec['opts'].get('referer')))
+        GUARD.install()
     LIMIT.set(spec.get('rate'))
     threading.Thread(target=listen, daemon=True).start()
     code = 0
     try:
-        {'probe': probe, 'download': download, 'whoami': whoami}[spec['task']](spec)
+        {'probe': probe, 'download': download, 'whoami': whoami, 'unpack': unpack_again}[spec['task']](spec)
     except BaseException as e:
         import traceback
         traceback.print_exc()

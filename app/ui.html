@@ -46,6 +46,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 #side button:hover{background:var(--sunk)}
 #side button[aria-current=true]{background:var(--ink);color:var(--ground)}#side button[aria-current=true] b{color:inherit}
 #side hr{width:auto;border:0;border-top:1px solid var(--line);margin:9px 10px}
+#side #newer{margin-top:auto;color:var(--on);background:var(--hull);font-size:14px;margin-bottom:6px;white-space:normal;line-height:1.25}#side #newer:not([hidden])~#plug,#side #newer:not([hidden])~#shield{margin-top:0}
 #plug{margin-top:auto;color:var(--hull);font-size:14px}#plug[hidden]+#shield{margin-top:auto}
 #shield{margin-top:0;font-size:14px;white-space:normal;line-height:1.25;color:var(--soft)}#shield.ok{color:var(--done)}#shield.stop{color:var(--buoy)}
 #side .rate{padding:12px 10px 2px;color:var(--soft);font-size:14px}.rate b{display:block;color:var(--ink);font:700 19px/1.3 Bricolage,sans-serif}
@@ -128,6 +129,7 @@ dialog::backdrop{background:rgb(8 22 42/.55)}
 .set .row{display:flex;gap:14px;flex-wrap:wrap;align-items:end}
 .set .row label{flex:1;min-width:150px}.set .row input,.set .row select{width:100%}
 ol.steps{list-style:decimal;margin:0;padding-left:22px;display:grid;gap:9px}ol.steps button{margin-top:5px}code{background:var(--sunk);padding:1px 6px;border-radius:4px;font:13px ui-monospace,Menlo,Consolas,monospace}.good{color:var(--done)!important;font-weight:600}
+#checks{list-style:none;margin:0;padding:0;display:grid;gap:6px}#checks li{padding-left:22px;position:relative;font-weight:400}#checks li::before{content:"✓";position:absolute;left:0;font-weight:700}#checks li.open::before{content:"!";left:4px;color:var(--buoy)}#checks li.open{color:var(--ink)}
 .mark{display:inline-block;background:var(--ink);color:var(--deck);padding:8px 13px;border-radius:6px;text-decoration:none;font-weight:600;cursor:grab}
 #toast{position:fixed;left:50%;top:78px;transform:translateX(-50%);background:var(--ink);color:var(--ground);padding:10px 16px;border-radius:7px;max-width:min(560px,90vw);z-index:9;font-weight:550}
 @media(max-width:1010px){.c-date,.c-left{display:none}#tools button.t{min-width:54px;padding:6px 6px}#tools h1{width:auto;padding-right:12px}}
@@ -152,6 +154,7 @@ ol.steps{list-style:decimal;margin:0;padding-left:22px;display:grid;gap:9px}ol.s
   <button class="t" id="t-clear">Clear done</button>
   <span class="gap"></span>
   <select id="limit" aria-label="Speed limit"></select>
+  <select id="after" aria-label="When all downloads are done"><option value="">When done: nothing</option><option value="sleep">When done: sleep</option><option value="shutdown">When done: shut down</option><option value="quit">When done: quit Haul</option></select>
   <button class="t" id="t-settings">Settings</button>
 </header>
 <nav id="side" aria-label="Categories"></nav>
@@ -192,8 +195,12 @@ ol.steps{list-style:decimal;margin:0;padding-left:22px;display:grid;gap:9px}ol.s
     <div class="row"><label><span>From</span><input type="time" data-set="window_from"></label><label><span>Until</span><input type="time" data-set="window_to"></label></div>
   </div>
   <div class="set" id="privacy"><h3>Privacy</h3>
+    <ul id="checks"></ul>
+    <div class="row"><button class="main" id="strict">Use the strictest settings</button></div>
     <label class="check"><input type="checkbox" data-set="vpn_only"><span>Only download through my VPN. If it drops, stop at once and wait until it is back.</span></label>
     <p>Haul needs a VPN app that is already installed and connected. The VPN hides your address from websites, and the sites you visit from your internet provider. The VPN company itself can still see your connection, and a site where you sign in still knows your account.</p>
+    <label class="check"><input type="checkbox" data-set="tor"><span>Download through Tor. Keep Tor Browser open while Haul works.</span></label>
+    <p>Tor is free and hides your address better than a VPN, because no single company sees both you and the site. It is slow, and YouTube and Instagram often refuse it. Torrents do not work with it.</p>
     <div class="row"><button id="whoami">Show what websites see</button></div>
     <p id="seen" role="status" hidden></p>
     <label class="check"><input type="checkbox" data-set="forget"><span>Forget finished downloads when Haul closes. Your files stay.</span></label>
@@ -215,6 +222,8 @@ ol.steps{list-style:decimal;margin:0;padding-left:22px;display:grid;gap:9px}ol.s
     <label class="check"><input type="checkbox" data-set="notify"><span>Notify me when a download finishes</span></label>
   </div>
   <div class="set"><h3>Files</h3>
+    <label class="check"><input type="checkbox" data-set="unpack"><span>Unpack ZIP and other archives after downloading</span></label>
+    <label class="check"><input type="checkbox" data-set="unpack_delete"><span>Then delete the archive</span></label>
     <label class="check"><input type="checkbox" data-set="tags"><span>Add title, artist, chapters and cover picture</span></label>
   </div>
   <div class="set"><h3>Torrents</h3>
@@ -224,15 +233,19 @@ ol.steps{list-style:decimal;margin:0;padding-left:22px;display:grid;gap:9px}ol.s
   <div class="set"><h3>Haul</h3>
     <label><span>Appearance</span><select data-set="theme"><option value="">Same as the computer</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <p id="engine"></p>
-    <label class="check"><input type="checkbox" data-set="auto_update"><span>Update the engine every day. Sites change often, so this keeps downloads working.</span></label>
-    <div class="row"><button id="update">Update now</button><button id="quit">Quit Haul</button></div>
+    <label class="check"><input type="checkbox" data-set="auto_update"><span>Every day, update the download engine and look for a new Haul. Sites change often, so this keeps downloads working.</span></label>
+    <div class="row"><button id="look-haul">Look for a new Haul</button><button id="update">Update the engine</button><button id="quit">Quit Haul</button></div>
   </div>
+</dialog>
+<dialog id="finish" aria-labelledby="fh">
+  <div class="body" style="padding-top:22px"><h2 id="fh"></h2><p id="ft" class="muted" style="margin:8px 0 18px"></p><button class="main" id="stay">Cancel</button></div>
 </dialog>
 <div id="toast" role="status" hidden></div>
 
 <script nonce="__NONCE__">
 'use strict'
-const TOKEN = '__TOKEN__', $ = id => document.getElementById(id)
+let TOKEN = ''
+const $ = id => document.getElementById(id)
 let S = null, found = null, choice = {}, lastClip = '', wasDone = null
 
 function el(tag, props = {}, ...kids) {
@@ -254,7 +267,7 @@ async function api(path, body, raw) {
       { method: 'POST', headers: { 'X-Token': TOKEN, ...(raw || {}) }, body: raw ? body : JSON.stringify(body) })
   } catch { throw new Error('Haul has been closed. Start it again to continue.') }
   const j = await r.json()
-  if (r.status === 403) throw new Error('Haul was restarted. Reload this window.')
+  if (r.status === 403) throw new Error('Haul was restarted. Close this window and open Haul again.')
   if (!r.ok) throw new Error(j.error)
   return j
 }
@@ -309,7 +322,7 @@ const native = window.webkit?.messageHandlers?.haul
 const NAMES = { 'instagram.com': 'Instagram', 'facebook.com': 'Facebook', 'tiktok.com': 'TikTok', 'x.com': 'X', 'twitter.com': 'X', 'reddit.com': 'Reddit' }
 const siteOf = url => { try { const h = new URL(url).hostname.split('.').slice(-2).join('.'); return h === 'twitter.com' ? 'x.com' : h } catch { return '' } }
 function signIn(site) {
-  if (S.settings.vpn_only && !S.protected) return toast('Connect your VPN first, then sign in.')
+  if (!windowsAllowed()) return toast(NO_WINDOW())
   native.postMessage({ action: 'signin', site })
 }
 window.haulSignedIn = async () => { await refresh(); if (found?.error) look(); else toast('Sign-in saved') }
@@ -322,8 +335,11 @@ window.haulGrab = g => {
   $('panel').hidden = false; draw()
 }
 let netTold = null
+// Haul's own browser windows use the normal connection of this computer, so they need a real VPN. Tor or a proxy does not cover them.
+const windowsAllowed = () => S.vpn || !(S.settings.vpn_only || S.settings.tor)
+const NO_WINDOW = () => S.settings.tor ? 'This window would not go through Tor. Connect a VPN first, or switch Tor off.' : 'Connect your VPN first.'
 function tellNet() {  // the browser window must not load anything while the VPN is off
-  const ok = !S.settings.vpn_only || S.protected
+  const ok = windowsAllowed()
   if (native && ok !== netTold) { netTold = ok; native.postMessage({ action: 'net', ok }) }
 }
 const needsSign = f => ['login', 'cookies'].includes(f.error.code)
@@ -453,9 +469,10 @@ function word(j) {
   if (j.kind === 'profile' && j.status === 'done') return j.count ? `Finished, ${j.count} new` : 'Finished, nothing new'
   if (j.status === 'running') return j.done || j.speed ? '' : j.kind === 'torrent' ? 'Looking for people who have this file' : 'Getting ready'
   if (j.status === 'processing') return j.stage
-  if (j.status === 'queued' && S.settings.vpn_only && !S.protected) return 'Waits for your VPN'
+  if (j.status === 'queued' && (S.settings.vpn_only || S.settings.tor) && !S.protected) return S.settings.tor ? 'Waits for Tor Browser' : 'Waits for your VPN'
   if (j.status === 'queued') return j.start_at > S.now ? `Starts ${when(j.start_at)}` : !S.hours && S.settings.window_on ? `Waits until ${S.settings.window_from}` : 'Waiting for its turn'
   if (j.status === 'waiting') return `Tries again in ${Math.max(1, Math.round(j.retry_at - S.now)) > 90 ? Math.round((j.retry_at - S.now) / 60) + ' min' : Math.max(1, Math.round(j.retry_at - S.now)) + ' s'}`
+  if (j.status === 'done' && (j.unpacked || j.note)) return j.unpacked ? 'Finished, unpacked' : 'Finished, not unpacked'
   return { done: 'Finished', paused: 'Paused', error: 'Failed' }[j.status]
 }
 function bar(hold, j) {
@@ -508,6 +525,7 @@ function actions(j) {
     j.status !== 'done' && j.kind === 'file' && ['Change link', () => { const v = ask('If the old link expired, paste the new one. The download carries on where it stopped.', j.url); if (v) job(j.id, 'link', v)() }],
     ['Copy link', () => copy(j.url)],
     CAN.open(j) && !['torrent', 'gallery', 'profile'].includes(j.kind) && ['Checksum', act(async () => { const h = await api('job', { id: j.id, action: 'hash' }); note.set(j.id, `SHA-256  ${h.sha256}\nMD5      ${h.md5}`); sel.clear(); sel.add(j.id); paint() })],
+    CAN.open(j) && j.kind === 'file' && !j.unpacked && /\.(zip|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz)|7z|rar)$/i.test(j.path || '') && ['Unpack', job(j.id, 'unpack')],
     CAN.open(j) && [j.kind === 'profile' ? 'Get new posts' : 'Download again', job(j.id, 'again')],
     ['error', 'waiting'].includes(j.status) && ['Technical details', act(async () => { const l = await api('job', { id: j.id, action: 'log' }); note.set(j.id, [j.error?.detail, l.log].filter(Boolean).join('\n\n') || 'Nothing was recorded.'); paint() })],
     ['Remove from list', job(j.id, 'remove')],
@@ -533,7 +551,7 @@ function paintInfo() {
     box.replaceChildren(
       el('div', { class: 'top' }, el('strong', { title: j.title }, j.title), el('button', { onclick: e => { e.stopPropagation(); const r = e.target.getBoundingClientRect(); menu(r.right - 200, r.top - 40) } }, 'More'), el('button', { onclick: () => { sel.clear(); paint() } }, 'Close')),
       j.status === 'done' ? '' : infoHold, el('p', { id: 'line' }), j.error && ['error', 'waiting'].includes(j.status) ? el('p', { class: 'note' }, j.error.message) : '',
-      el('p', { class: 'muted' }, j.path || j.url), note.get(j.id) ? el('pre', {}, note.get(j.id)) : '')
+      j.status === 'done' && j.note ? el('p', { class: 'note' }, j.note) : '', el('p', { class: 'muted' }, j.path || j.url), note.get(j.id) ? el('pre', {}, note.get(j.id)) : '')
   }
   if (p.length > 1) return
   bar(infoHold, j)
@@ -562,10 +580,10 @@ function paint() {
   if ($('side').dataset.key !== sk) {
     $('side').dataset.key = sk
     const b = (k, t) => el('button', { 'aria-current': String(view === k), onclick: () => { view = k; sel.clear(); $('scroll').scrollTop = 0; paint() } }, icon(k), el('span', {}, t), el('b', {}, String(n(k) || '')))
-    $('side').replaceChildren(...Object.entries(VIEWS).map(([k, [t]]) => b(k, t)), el('hr'), ...types.map(k => b(k, k)), el('button', { id: 'plug', onclick: () => { $('settings').showModal(); $('browser').scrollIntoView() } }, icon('plug'), el('span', {}, 'Add to your browser')), el('button', { id: 'shield', onclick: () => { $('settings').showModal(); $('privacy').scrollIntoView() } }, icon('shield'), el('span', { id: 'shieldText' })), el('div', { class: 'rate', id: 'rate' }))
+    $('side').replaceChildren(...Object.entries(VIEWS).map(([k, [t]]) => b(k, t)), el('hr'), ...types.map(k => b(k, k)), el('button', { id: 'newer', hidden: true, onclick: act(async () => { if (confirm(`Install Haul ${S.newer} now? Haul restarts, and running downloads carry on.`)) { await api('haul', { install: true }); refresh() } }) }, icon('active'), el('span', { id: 'newerText' })), el('button', { id: 'plug', onclick: () => { $('settings').showModal(); $('browser').scrollIntoView() } }, icon('plug'), el('span', {}, 'Add to your browser')), el('button', { id: 'shield', onclick: () => { $('settings').showModal(); $('privacy').scrollIntoView() } }, icon('shield'), el('span', { id: 'shieldText' })), el('div', { class: 'rate', id: 'rate' }))
   }
-  $('shield').className = S.protected ? 'ok' : S.settings.vpn_only ? 'stop' : ''
-  setText($('shieldText'), S.vpn ? 'VPN is on' : S.settings.proxy ? 'Proxy is on' : S.settings.vpn_only ? 'VPN is off, downloads wait' : 'No VPN')
+  $('shield').className = S.protected ? 'ok' : S.settings.vpn_only || S.settings.tor ? 'stop' : ''
+  setText($('shieldText'), S.settings.tor ? S.tor ? 'Tor is on' : 'Open Tor Browser, downloads wait' : S.vpn ? 'VPN is on' : S.settings.proxy ? 'Proxy is on' : S.settings.vpn_only ? 'VPN is off, downloads wait' : 'No VPN')
   setText($('signed'), S.signed.length ? 'Signed in: ' + S.signed.map(x => NAMES[x] || x).join(', ') : 'Not signed in anywhere.')
   $('signout').hidden = !S.signed.length
   $('rate').replaceChildren(el('b', {}, run.length ? size(sum) + '/s' : 'Idle'), S.free ? `${size(S.free)} free on disk` : '')
@@ -581,12 +599,25 @@ function paint() {
   $('t-start').disabled = !p.some(CAN.start); $('t-pause').disabled = !p.some(CAN.pause); $('t-remove').disabled = !p.length
   $('t-open').disabled = $('t-folder').disabled = !(p.length === 1 && CAN.open(p[0]))
   $('t-startall').disabled = !S.jobs.some(j => ['paused', 'error'].includes(j.status)); $('t-pauseall').disabled = !S.jobs.some(CAN.pause); $('t-clear').disabled = !S.jobs.some(CAN.open)
-  paintInfo(); tellNet(); drawBrowser()
+  paintInfo(); tellNet(); drawBrowser(); drawShield()
+  if (S.offer) { haulOpen(S.offer); native?.postMessage({ action: 'front' }) }
+  $('newer').hidden = !S.newer
+  if (S.newer) setText($('newerText'), /Haul|Restarting/.test(S.engine.busy) ? S.engine.busy : `Update to Haul ${S.newer}`)
+  $('newer').disabled = $('look-haul').disabled = !!S.engine.busy
+  if ($('after') !== document.activeElement) $('after').value = S.after
+  if (S.news && !newsShown) { newsShown = true; toast(S.news) }
+  const box = $('finish')
+  if (S.finish_in != null) {
+    const it = S.os === 'mac' ? 'Your Mac' : 'Your computer'
+    setText($('fh'), `${{ sleep: it + ' goes to sleep', shutdown: it + ' shuts down', quit: 'Haul closes' }[S.after]} in ${S.finish_in} s`)
+    setText($('ft'), 'All downloads are done.')
+    if (!box.open) { document.querySelectorAll('dialog[open]').forEach(d => d.close()); box.showModal(); native?.postMessage({ action: 'front' }) }
+  } else if (box.open) box.close()
   $('plug').hidden = Object.keys(S.connected).length > 0
   const all = run.reduce((a, j) => a + (j.total || 0), 0)
   document.title = run.length && all ? `${Math.floor(run.reduce((a, j) => a + (j.done || 0), 0) / all * 100)}% Haul` : 'Haul'
   const e = S.engine
-  $('engine').textContent = e.busy ? e.busy + '. This can take a minute.' : `${e.message ? e.message + ' ' : ''}Haul ${S.version} with the download engine yt-dlp ${e.version}.` + (S.ffmpeg ? '' : ' FFmpeg is missing, so high qualities and MP3 will not work.')
+  $('engine').textContent = e.busy ? e.busy + '. This can take a minute.' : `${e.message ? e.message + ' ' : ''}This is Haul ${S.version} with the download engine yt-dlp ${e.version}.` + (S.ffmpeg ? '' : ' FFmpeg is missing, so high qualities and MP3 will not work.')
   $('update').disabled = !!e.busy; $('torrents').disabled = !!e.busy || e.torrents; $('torrents').textContent = e.torrents ? 'Torrents are on' : 'Turn on torrents'
   if (wasDone && S.settings.notify && window.Notification?.permission === 'granted') for (const j of S.jobs) if (j.status === 'done' && !wasDone.has(j.id)) new Notification('Download finished', { body: j.title })
   wasDone = new Set(S.jobs.filter(j => j.status === 'done').map(j => j.id))
@@ -637,15 +668,31 @@ function boot() {
   }))
   if (native) {
     $('t-browse').hidden = $('signRow').hidden = false
-    $('t-browse').onclick = () => S.settings.vpn_only && !S.protected ? toast('Connect your VPN first.') : native.postMessage({ action: 'browse' })
+    $('t-browse').onclick = () => !windowsAllowed() ? toast(NO_WINDOW()) : native.postMessage({ action: 'browse' })
     $('signRow').append(...['instagram.com', 'facebook.com', 'tiktok.com', 'x.com'].map(s => el('button', { onclick: () => signIn(s) }, NAMES[s])),
       el('button', { onclick: () => { const v = prompt('Address of the site, such as reddit.com', ''); const m = v?.trim().replace(/^https?:\/\//i, '').split('/')[0]; if (m && /^[\w-]+(\.[\w-]+)+$/.test(m)) signIn(m); else if (v) toast('That is not a website address.') } }, 'Other site'))
   }
   const add = new URLSearchParams(location.search).get('add')
   if (add) { history.replaceState(0, '', '/'); $('links').value = linksIn(add)[0] || ''; grow(); openAdd() }  // a website could open this too, so it waits for your click
 }
+/* what is protected right now, and what is not */
+function drawShield() {
+  const s = S.settings, net = s.tor ? S.tor : s.vpn_only ? S.protected : false
+  const rows = [
+    [net, s.tor ? S.tor ? 'Downloads go through Tor and nothing else.' : 'Tor Browser is not open, so nothing is downloaded.' : s.vpn_only ? S.protected ? 'Downloads only go through your VPN or proxy.' : 'Your VPN is off, so nothing is downloaded.' : 'Downloads may use your normal connection, with your own address.'],
+    [s.tor || s.vpn_only, s.tor || s.vpn_only ? 'Website names are only looked up inside that connection.' : 'Your internet provider can see which websites Haul visits.'],
+    [s.forget, s.forget ? 'The list of finished downloads is erased when Haul closes.' : 'Finished downloads stay in the list on this computer.'],
+    [!s.browser && !S.signed.length, s.browser || S.signed.length ? 'You are signed in to a site. That site knows your account, with any VPN.' : 'No account is used.'],
+    [true, 'Saved sign-ins are encrypted, and websites have no access to Haul.'],
+  ]
+  const key = JSON.stringify(rows)
+  if ($('checks').dataset.key === key) return
+  $('checks').dataset.key = key
+  $('checks').replaceChildren(...rows.map(([ok, t]) => el('li', { class: ok ? 'good' : 'open' }, t)))
+  $('strict').hidden = !!((s.vpn_only || s.tor) && s.forget && !s.browser)
+}
 /* the browser extension */
-let browser = null
+let browser = null, newsShown = false
 window.haulOpen = url => { openAdd(); $('links').value = linksIn(url)[0] || ''; grow() }  // from haul://, so it waits for your click
 function drawBrowser() {
   const list = S.browsers.length ? S.browsers : ['Chrome', 'Edge']
@@ -658,7 +705,7 @@ function drawBrowser() {
   const btn = (t, f) => el('div', {}, el('button', { onclick: f }, t)), kids = []
   if (on) kids.push(el('p', { class: 'good' }, `${b} is connected. Move the mouse over a video and click Download.`))
   if (b === 'Safari') {
-    const mark = el('a', { class: 'mark', href: native ? "javascript:location.href='haul://add?url='+encodeURIComponent(location.href)" : `javascript:void window.open('${location.origin}/?add='+encodeURIComponent(location.href),'haul','width=960,height=720')`, onclick: e => { e.preventDefault(); toast('Drag this button to Safari’s favorites bar.') } }, 'Send to Haul')
+    const mark = el('a', { class: 'mark', href: native ? "javascript:location.href='haul://add?url='+encodeURIComponent(location.href)" : "javascript:location.href='haul://add?url='+encodeURIComponent(location.href)", onclick: e => { e.preventDefault(); toast('Drag this button to Safari’s favorites bar.') } }, 'Send to Haul')
     if (native) kids.push(el('ol', { class: 'steps' },
       el('li', {}, 'In Safari open Settings, Advanced, and switch on “Show features for web developers”.'),
       el('li', {}, 'In the new Developer tab, tick “Allow unsigned extensions”.'),
@@ -681,6 +728,7 @@ $('closeSettings').onclick = () => $('settings').close()
 $('settings').onclick = e => { if (e.target === $('settings')) $('settings').close() }
 $('pick').onclick = act(async () => { const r = await api('pick-folder', {}); if (r.folder) change({ folder: r.folder }) })
 $('signout').onclick = () => { if (confirm('Sign out of all sites in Haul?')) native ? native.postMessage({ action: 'signout' }) : 0 }
+$('strict').onclick = act(async () => { await change({ vpn_only: true, forget: true, browser: '' }); refresh(); if (!S.protected) toast('Now connect your VPN. Until then Haul downloads nothing.') })
 $('whoami').onclick = act(async () => {
   const b = $('whoami'), out = $('seen'); b.disabled = true; out.hidden = false; out.textContent = 'Asking a neutral site (Cloudflare).'
   try {
@@ -689,6 +737,16 @@ $('whoami').onclick = act(async () => {
     out.textContent = r.error ? r.error.message : `Websites see the address ${r.ip} in ${land}. ` + (S.protected ? 'If that is your own address, your VPN is not working.' : 'This is your normal connection: no VPN is on.')
   } catch (e) { out.textContent = e.message } finally { b.disabled = false }
 })
+$('after').onchange = act(async () => {
+  const v = $('after').value; $('after').blur()
+  try {
+    await api('after', { action: v })
+    if (v && !S.jobs.some(j => ['queued', 'waiting', 'running', 'processing'].includes(j.status))) toast('This happens after your next downloads are done.')
+  } finally { refresh() }
+})
+$('stay').onclick = act(async () => { await api('after', { action: '' }); $('finish').close(); refresh() })
+$('finish').addEventListener('cancel', e => { e.preventDefault(); $('stay').click() })
+$('look-haul').onclick = act(async () => { await api('haul', {}); refresh() })
 $('update').onclick = act(async () => { await api('update', {}); refresh() })
 $('torrents').onclick = act(async () => { await api('torrents', {}); refresh() })
 $('quit').onclick = act(async () => { const busy = S.jobs.some(j => ['running', 'processing'].includes(j.status)); if (busy && !confirm('Quit now? Running downloads carry on the next time you start Haul.')) return; await api('quit', {}); clearInterval(timer); document.body.replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/3' }, el('h2', {}, 'Haul is closed'), el('p', {}, 'You can close this window.'))) })
@@ -714,7 +772,18 @@ addEventListener('drop', act(async e => {
   const t = file ? await file.text() : e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text')
   linksIn(t).length ? take(t) : toast('There is no link in that.')
 }))
-refresh(); const timer = setInterval(refresh, 700)
+let timer
+/* The key arrives behind the # of the address, which is never sent anywhere, and is removed from it at once. */
+async function unlock() {
+  const given = new URLSearchParams(location.hash.slice(1))
+  if (location.hash) history.replaceState(0, '', location.pathname + location.search)
+  try { TOKEN = given.get('key') || sessionStorage.getItem('key') || '' } catch {}
+  if (given.get('ticket')) { try { const r = await fetch('/open', { method: 'POST', body: JSON.stringify({ ticket: given.get('ticket') }) }); if (r.ok) TOKEN = (await r.json()).token } catch {} }
+  if (!TOKEN) return document.body.replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/3' }, el('h2', {}, 'This page is locked'), el('p', {}, 'Only Haul itself can open it. Start Haul from its icon.')))
+  try { sessionStorage.setItem('key', TOKEN) } catch {}
+  refresh(); timer = setInterval(refresh, 700)
+}
+unlock()
 </script>
 </body>
 </html>

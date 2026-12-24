@@ -23,7 +23,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archive  # noqa: E402
 import net  # noqa: E402
+import update  # noqa: E402
+import vault  # noqa: E402
 
 IS_WIN = os.name == 'nt'
 IS_MAC = sys.platform == 'darwin'
@@ -49,7 +52,7 @@ DEFAULTS = {
     'folder': str(Path.home() / 'Downloads' / 'Haul'), 'parallel': 3, 'connections': 16, 'limit': 0,
     'sort': '', 'browser': '', 'proxy': '', 'tags': True, 'auto_update': True,
     'window_on': False, 'window_from': '23:00', 'window_to': '07:00', 'clipboard': False, 'notify': False,
-    'vpn_only': False, 'forget': False,
+    'vpn_only': False, 'tor': False, 'forget': False, 'unpack': True, 'unpack_delete': False,
     'theme': '', 'mode': 'video', 'res': 1080, 'audio': 'mp3', 'container': 'mp4', 'subs': '', 'sponsor': False,
 }
 SESSION_COOKIES = {'sessionid', 'c_user', 'auth_token', 'reddit_session', 'LOGIN_INFO', '_pinterest_sess', 'dailymotion_auth'}
@@ -65,7 +68,8 @@ def write_json(path, value):
     text = json.dumps(value)
     with _write_lock:  # two threads saving at once could otherwise publish half a file
         tmp = path.with_suffix('.new')
-        with open(tmp, 'w', encoding='utf-8') as f:
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
@@ -260,6 +264,7 @@ class Haul:
         for d in ('thumbs', 'cache', 'logs', 'torrents'):
             (DATA / d).mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.vault, self._signed = vault.Vault(DATA), (None, [])
         self.settings = clean_settings(read_json(DATA / 'settings.json', {}), DEFAULTS)
         self.jobs = read_json(DATA / 'jobs.json', [])
         for j in self.jobs:
@@ -281,28 +286,45 @@ class Haul:
             if not any(j.get('cookies') == str(f) for j in self.jobs):
                 f.unlink(missing_ok=True)
         self.vpn = net.vpn_ip()
+        self.tor = net.tor_port() if self.settings['tor'] else None
+        self.offer, self.ui_seen = None, 0
+        self.after, self.armed, self.finish_at = '', False, None  # what to do when everything is done; never kept
+        self.newer, self.app_checked = None, read_json(DATA / 'engine.json', {}).get('app_checked', 0)
+        self.news = update.after_start(DATA / 'update', VERSION)
         if self.settings['forget']:
             self.forget()
 
     # privacy
     def protected(self):
-        return bool(self.vpn or self.settings['proxy'])
+        return bool(self.tor if self.settings['tor'] else self.vpn or self.settings['proxy'])
 
     def allowed(self):
-        return not self.settings['vpn_only'] or self.protected()
+        return not (self.settings['vpn_only'] or self.settings['tor']) or self.protected()
+
+    def why_not(self):
+        return 'Tor Browser is not open' if self.settings['tor'] else 'Your VPN is off'
 
     def bind(self):
-        return self.vpn if self.settings['vpn_only'] else None
+        return self.vpn if self.settings['vpn_only'] and not self.settings['tor'] else None
+
+    def line(self):
+        """The connection that downloads must use right now."""
+        return ('tor', self.tor) if self.settings['tor'] else self.bind()
+
+    def proxy(self, name):
+        """With Tor, every download gets its own route, so that they can't be linked to each other."""
+        return f'socks5h://haul:{name}@127.0.0.1:{self.tor or 9}' if self.settings['tor'] else self.settings['proxy']
 
     def watch_vpn(self):
         while not self.quit.is_set():
             try:
                 self.vpn = net.vpn_ip()
-                if self.settings['vpn_only']:
+                self.tor = net.tor_port() if self.settings['tor'] else None
+                if self.settings['vpn_only'] or self.settings['tor']:
                     with self.lock:
                         # Stop everything that is not tied to the VPN connection we have right now.
                         wrong = [j for j in self.jobs if j['id'] in self.procs and
-                                 (not self.protected() or self.bound.get(j['id']) != self.vpn)]
+                                 (not self.protected() or self.bound.get(j['id']) != self.line())]
                     for j in wrong:
                         self.halt(j, 'queued')
             except Exception as e:
@@ -312,20 +334,46 @@ class Haul:
     def whoami(self):
         return self.ask({'task': 'whoami', 'url': '', 'opts': {}}, 40)
 
+    def sign_ins(self):
+        """Sign-ins made in Haul's own window. The window writes them down plainly; they are sealed at once."""
+        plain, sealed = DATA / 'cookies.txt', DATA / 'cookies.enc'
+        with self.lock:
+            try:
+                if plain.exists():
+                    self.vault.save(sealed, plain.read_text(encoding='utf-8'))
+                    plain.unlink(missing_ok=True)
+                return self.vault.load(sealed) if sealed.exists() else ''
+            except (vault.Locked, OSError, ValueError) as e:
+                print('Sign-ins:', e, file=sys.stderr)
+                return ''
+
     def signed_in(self):
         """Sites with a sign-in made in Haul's own window."""
+        now = tuple(f.stat().st_mtime_ns if f.exists() else 0 for f in (DATA / 'cookies.txt', DATA / 'cookies.enc'))
+        if now == self._signed[0]:
+            return self._signed[1]
         sites = set()
+        for line in self.sign_ins().splitlines():
+            part = line.removeprefix('#HttpOnly_').split('\t')
+            if len(part) == 7 and part[5] in SESSION_COOKIES:
+                sites.add('.'.join(part[0].strip('.').split('.')[-2:]))
+        sealed = DATA / 'cookies.enc'
+        self._signed = ((0, sealed.stat().st_mtime_ns if sealed.exists() else 0), sorted(sites))
+        return self._signed[1]
+
+    def sign_in_for(self, j):
+        """What one download needs to be signed in. It is handed to the download part in memory, never as a file."""
+        path = Path(j['cookies']) if j and j.get('cookies') else None
+        if not path or not path.exists():
+            return self.sign_ins()
         try:
-            for line in (DATA / 'cookies.txt').read_text(encoding='utf-8').splitlines():
-                part = line.removeprefix('#HttpOnly_').split('\t')
-                if len(part) == 7 and part[5] in SESSION_COOKIES:
-                    sites.add('.'.join(part[0].strip('.').split('.')[-2:]))
-        except OSError:
-            pass
-        return sorted(sites)
+            return self.vault.load(path) if path.suffix == '.enc' else path.read_text(encoding='utf-8')
+        except (vault.Locked, OSError, ValueError) as e:
+            print('Sign-in:', e, file=sys.stderr)
+            return ''
 
     def keep_cookies(self, jid, cookies):
-        """The sign-in for one download, handed over by the browser extension. Deleted when it is done."""
+        """The sign-in for one download, handed over by the browser extension. Sealed, and deleted when it is done."""
         lines = ['# Netscape HTTP Cookie File']
         for c in cookies[:300]:
             name, value, path, domain = (str(c.get(k) or '') for k in ('name', 'value', 'path', 'domain'))
@@ -335,14 +383,17 @@ class Haul:
                                     str(bool(c.get('secure'))).upper(), str(int(c.get('until') or 0)), name, value]))
         folder = DATA / 'signins'
         folder.mkdir(mode=0o700, exist_ok=True)
-        path = folder / f'{jid}.txt'
-        path.unlink(missing_ok=True)
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as f:
-            f.write('\n'.join(lines) + '\n')
+        path = folder / f'{jid}.enc'
+        try:
+            self.vault.save(path, '\n'.join(lines) + '\n')
+        except vault.Locked as e:
+            raise UserError(f'The sign-in was not saved: {e}') from None
         return str(path)
 
-    def use_cookies(self, jid, cookies):
+    def use_cookies(self, jid, cookies, browser=False):
         j = self.job(jid)
+        if browser and not j.get('browser'):
+            raise UserError('This download was not started in the browser.')
         if j['status'] == 'done':
             raise UserError('This download is already finished.')
         self.halt(j, 'queued')
@@ -395,10 +446,10 @@ class Haul:
         return Path(j.get('tmp') or Path(self.settings['folder']) / '.haul-partial' / j['id'])
 
     def spec(self, j, **more):
-        return {'task': 'download', 'url': j['url'], 'item': j.get('item'), 'opts': j['opts'],
-                'torrent': j.get('torrent'), 'settings': {**self.settings, 'folder': j['folder']}, 'data': str(DATA),
+        return {'task': j.get('task') or 'download', 'path': j.get('path'), 'url': j['url'], 'item': j.get('item'), 'opts': j['opts'],
+                'torrent': j.get('torrent'), 'settings': {**self.settings, 'folder': j['folder'], 'proxy': self.proxy(j['id'])}, 'data': str(DATA),
                 'tmp': str(self.tmp(j)), 'ffmpeg': self.ffmpeg,
-                'kind': j['kind'], 'cookies': j.get('cookies'), **more}
+                'kind': j['kind'], 'cookies': self.sign_in_for(j), **more}
 
     # adding
     @staticmethod
@@ -424,8 +475,10 @@ class Haul:
     def ask(self, question, limit):
         """One short question for a worker, over the same connection as downloads."""
         if not self.allowed():
-            raise UserError('Your VPN is off, so Haul did not contact the site. Connect your VPN, then try again.')
-        spec = {**question, 'settings': self.settings, 'data': str(DATA), 'ffmpeg': self.ffmpeg, 'bind': self.bind()}
+            raise UserError(self.why_not() + ', so Haul did not contact the site. Open it, then try again.' if self.settings['tor'] else
+                            'Your VPN is off, so Haul did not contact the site. Connect your VPN, then try again.')
+        spec = {**question, 'cookies': '' if question['task'] == 'whoami' else self.sign_ins(),
+                'settings': {**self.settings, 'proxy': self.proxy(secrets.token_hex(6))}, 'data': str(DATA), 'ffmpeg': self.ffmpeg, 'bind': self.bind()}
         path = DATA / 'logs' / f'ask-{uuid.uuid4().hex[:8]}.log'
         try:
             with open(path, 'w', encoding='utf-8') as log:
@@ -443,7 +496,7 @@ class Haul:
             path.unlink(missing_ok=True)
         raise UserError('The site took too long to answer. Try again.')
 
-    def add(self, items, opts):
+    def add(self, items, opts, browser=False):
         clean = {
             'mode': 'audio' if opts.get('mode') == 'audio' else 'video', 'res': int(opts.get('res') or 0),
             'audio': opts.get('audio') if opts.get('audio') in ('mp3', 'm4a', 'original') else 'mp3',
@@ -474,8 +527,10 @@ class Haul:
                 'tmp': str(Path(self.settings['folder']) / '.haul-partial' / jid), 'status': 'queued',
                 'start_at': float(opts['start_at']) if opts.get('start_at') else None, 'added': time.time(),
                 'done': 0, 'total': it.get('size'), 'speed': 0, 'eta': None, 'live': 0, 'tries': 0,
-                'torrent': it.get('torrent'),
+                'torrent': None if browser else it.get('torrent'),
             }
+            if browser:
+                j['browser'] = True
             if it.get('cookies'):
                 j['cookies'] = self.keep_cookies(jid, it['cookies'])
             made.append(j)
@@ -520,9 +575,9 @@ class Haul:
         log = open(DATA / 'logs' / f'{j["id"]}.log', 'w', encoding='utf-8')
         j.update(status='running', error=None, stage='', speed=0, eta=None, retry_at=None)
         rate = self.rates.get(j['id']) or j.get('limit') or self.settings['limit']
-        bind = self.bind()
+        line, bind = self.line(), self.bind()
         p = spawn_worker(self.spec(j, rate=rate, bind=bind), log)
-        self.bound[j['id']] = bind
+        self.bound[j['id']] = line
         self.procs[j['id']] = p
         self.saved[p.pid] = threading.Event()
         self.started[j['id']] = time.time()
@@ -551,7 +606,8 @@ class Haul:
                     j.update(status='processing', stage=m['text'], speed=0, eta=None)
                 elif ev == 'done':
                     j.update(status='done', finished=time.time(), path=m['path'], total=m['size'], done=m['size'],
-                             res=m.get('res'), codec=m.get('codec'), count=m.get('count'), known=m.get('known'), segs=None, stage='')
+                             res=m.get('res'), codec=m.get('codec'), count=m.get('count'), known=m.get('known'), segs=None, stage='',
+                             note=m.get('note') or '', unpacked=bool(m.get('unpacked')), task=None)
                     ended = True
                 elif ev == 'error':
                     self.failed(j, m)
@@ -577,8 +633,8 @@ class Haul:
         except OSError:
             pass
         (DATA / 'logs' / f'{j["id"]}.log').unlink(missing_ok=True)
-        if j.pop('cookies', None):
-            (DATA / 'signins' / f'{j["id"]}.txt').unlink(missing_ok=True)
+        if path := j.pop('cookies', None):
+            Path(path).unlink(missing_ok=True)
 
     def failed(self, j, err):
         j['tries'] = j.get('tries', 0) + 1
@@ -653,12 +709,115 @@ class Haul:
             self.save()
         self.keep_awake(bool(self.procs))
         pending = any(j['status'] in ('queued', 'waiting', *ACTIVE) for j in self.jobs)
+        self.wind_down(now, pending)
         if PARENT and os.getppid() != PARENT:
             self.quit.set()  # the Mac app has closed
         if not PARENT and now - self.last_seen > 240 and not pending and not self.engine['busy']:
             self.quit.set()
         if s['auto_update'] and self.allowed() and not self.procs and not self.engine['busy'] and now - self.engine['checked'] > 86400:
             self.update_engine(quiet=True)
+        elif s['auto_update'] and self.allowed() and not self.engine['busy'] and now - self.app_checked > 86400:
+            self.look_for_haul(quiet=True)
+
+    # when everything is done
+    POWER = ('', 'sleep', 'shutdown', 'quit')
+
+    def set_after(self, action):
+        if action not in self.POWER:
+            raise UserError('Haul does not know this.')
+        if action == 'shutdown' and IS_MAC:
+            # Ask for the permission now, not in the middle of the night.
+            r = subprocess.run(['osascript', '-e', 'tell application "System Events" to get name'], capture_output=True)
+            if r.returncode:
+                raise UserError('macOS does not let Haul shut down this Mac. Allow it in System Settings, Privacy & Security, '
+                                'Automation: Haul, System Events.')
+        with self.lock:
+            self.after, self.armed, self.finish_at = action, False, None
+        return {}
+
+    def wind_down(self, now, pending):
+        if not self.after:
+            return
+        if pending or self.engine['busy']:
+            self.armed, self.finish_at = self.armed or pending, None  # something new came in: start over
+        elif self.armed and not self.finish_at:
+            self.finish_at = now + (float(os.environ.get('HAUL_TEST_COUNTDOWN') or 60))
+        elif self.finish_at and now >= self.finish_at:
+            action = self.after
+            self.after, self.armed, self.finish_at = '', False, None
+            self.save()
+            self.keep_awake(False)
+            self.power(action)
+
+    def power(self, action):
+        if test := os.environ.get('HAUL_TEST_POWER'):
+            Path(test).write_text(action)
+        elif action == 'sleep':
+            if IS_WIN:
+                import ctypes
+                ctypes.windll.powrprof.SetSuspendState(False, False, False)
+            else:
+                subprocess.Popen(['pmset', 'sleepnow'] if IS_MAC else ['systemctl', 'suspend'])
+        elif action == 'shutdown':
+            # The polite way: other programs may still ask about unsaved work.
+            subprocess.Popen(['shutdown', '/s', '/t', '0'] if IS_WIN else
+                             ['osascript', '-e', 'tell application "System Events" to shut down'] if IS_MAC else
+                             ['systemctl', 'poweroff'], creationflags=NO_WINDOW)
+        if action == 'quit':
+            self.quit.set()
+
+    # new versions of Haul itself
+    def look_for_haul(self, quiet=False):
+        if not self.allowed():
+            raise UserError(self.why_not() + ', so Haul did not look for updates.')
+
+        def work():
+            self.app_checked = time.time()
+            write_json(DATA / 'engine.json', {'checked': self.engine['checked'], 'app_checked': self.app_checked})
+            try:
+                self.newer = update.check(VERSION, self.proxy('updates'))
+            except update.NoUpdates as e:
+                return '' if quiet else str(e)
+            return '' if quiet or self.newer else 'You already have the newest Haul.'
+        return self.background('Looking for a new Haul', work, needs_quiet=False)
+
+    def install_haul(self):
+        info = self.newer
+        if not info:
+            raise UserError('There is no new version.')
+        if not PACKAGED:
+            webbrowser.open(update.PAGE)
+            return {}
+        if not self.allowed():
+            raise UserError(self.why_not() + '. Open it, then try again.')
+
+        def work():
+            def report(part):
+                self.engine['busy'] = f"Downloading Haul {info['version']}, {part * 100:.0f}%"
+            try:
+                if not IS_WIN:
+                    update.app_folder(HERE)  # says now, not after the download, if Haul can't be replaced
+                path = update.fetch(info, DATA / 'update', report, self.proxy('updates'))
+                self.engine['busy'] = 'Installing the new Haul'
+                with self.lock:
+                    running = [j for j in self.jobs if j['id'] in self.procs]
+                for j in running:
+                    self.halt(j, 'queued')  # they carry on in the new version
+                self.save()
+                if IS_WIN:
+                    update.install_windows(path)
+                else:
+                    update.install_mac(path, info, HERE, DATA / 'update', PARENT or os.getpid())
+            except update.NoUpdates as e:
+                return str(e)
+            except OSError as e:
+                return f'The update did not work: {e.strerror or e}'
+            self.engine['busy'] = 'Restarting'
+            if not IS_WIN:
+                self.quit.set()
+            time.sleep(90)  # the installer closes Haul
+            return 'The installer did not start. Try again.'
+        return self.background(f"Downloading Haul {info['version']}", work, needs_quiet=False)
 
     def balance(self, now):
         with self.lock:
@@ -723,6 +882,10 @@ class Haul:
                 os.remove(j['path'])
             with self.lock:
                 self.jobs = [x for x in self.jobs if x['id'] != jid]
+        elif action == 'unpack' and j['status'] == 'done' and not j.get('unpacked'):
+            if not archive.SINGLE.search(self.path_of(j)):
+                raise UserError('This file is not an archive that Haul can unpack.')
+            j.update(status='queued', task='unpack', force=True, tries=0, note='')
         elif action in ('open', 'reveal'):
             self.reveal(j, action)
         elif action == 'hash':
@@ -787,17 +950,21 @@ class Haul:
 
     # engine
     def installer(self, *args):
+        if not self.allowed():
+            raise UserError(self.why_not() + ', so nothing was loaded.')
+        if proxy := self.proxy('engine'):
+            args = ('--proxy', re.sub(r'^socks5://', 'socks5h://', proxy), *args)
         uv = None if PACKAGED else os.environ.get('HAUL_UV') or shutil.which('uv')
         cmd = [uv, 'pip', 'install', '--python', python_exe(), *args] if uv else \
               [python_exe(), '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', *args]
         return subprocess.run(cmd, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1'), capture_output=True, text=True, encoding='utf-8', errors='replace',
                               creationflags=NO_WINDOW, timeout=900)
 
-    def background(self, label, work):
+    def background(self, label, work, needs_quiet=True):
         with self.lock:
             if self.engine['busy']:
                 raise UserError('Already working on it.')
-            if self.procs:
+            if self.procs and needs_quiet:
                 raise UserError('Pause your downloads first, then try again.')
             self.engine.update(busy=label, message='')
 
@@ -814,7 +981,7 @@ class Haul:
         def work():
             before = version()
             self.engine['checked'] = time.time()
-            write_json(DATA / 'engine.json', {'checked': self.engine['checked']})
+            write_json(DATA / 'engine.json', {'checked': self.engine['checked'], 'app_checked': self.app_checked})
             if PACKAGED:
                 fresh = DATA / 'engine-new'
                 shutil.rmtree(fresh, ignore_errors=True)
@@ -843,8 +1010,28 @@ class Haul:
             return 'Torrents are on.'
         return self.background('Setting up torrents', work)
 
-    def state(self):
+    def small_state(self):
+        """All the browser extension may know: its own downloads and the quality you chose."""
         self.last_seen = time.time()
+        with self.lock:
+            jobs = [{k: j.get(k) for k in ('id', 'url', 'title', 'status', 'done', 'total', 'speed', 'stage', 'error', 'count')}
+                    for j in self.jobs if j.get('browser')][:50]
+        s = {k: self.settings[k] for k in ('mode', 'res', 'audio', 'container', 'subs', 'sponsor')}
+        s['vpn_only'] = self.settings['vpn_only'] or self.settings['tor']
+        return {'jobs': jobs, 'settings': s, 'protected': self.protected(), 'extension': self.extension_version, 'version': VERSION}
+
+    def take_offer(self, url):
+        """The browser asks to show a page's downloads in Haul. The link is only filled in; you decide."""
+        url = self.check_url(url)
+        self.offer = url
+        if not PARENT and time.time() - self.ui_seen > 5:
+            open_window(self.base, '?add=' + urllib.parse.quote(url, safe=''))
+            self.offer = None
+        return {}
+
+    def state(self):
+        self.last_seen = self.ui_seen = time.time()
+        offer, self.offer = self.offer, None
         s = self.settings
         with self.lock:
             hide = ('tmp', 'torrent', 'front', 'force', 'cookies')
@@ -855,7 +1042,9 @@ class Haul:
             free = None
         return {'jobs': jobs, 'settings': s, 'free': free, 'os': 'win' if IS_WIN else 'mac' if IS_MAC else 'linux',
                 'engine': {**self.engine, 'version': version(), 'torrents': self.torrents_on()},
-                'vpn': bool(self.vpn), 'protected': self.protected(), 'signed': self.signed_in(),
+                'vpn': bool(self.vpn), 'tor': bool(self.tor), 'offer': offer,
+                'newer': self.newer and self.newer['version'], 'news': self.news, 'after': self.after,
+                'finish_in': max(0, round(self.finish_at - time.time())) if self.finish_at else None, 'protected': self.protected(), 'signed': self.signed_in(),
                 'extension': self.extension_version, 'browsers': list(self.browsers), 'connected': self.connected,
                 'packaged': PACKAGED, 'version': VERSION, 'ffmpeg': bool(self.ffmpeg), 'now': time.time(),
                 'hours': not s['window_on'] or in_window(time.strftime('%H:%M'), s['window_from'], s['window_to'])}
@@ -876,13 +1065,27 @@ def version():
 
 # ------------------------------------------------------------------ server
 
-TOKEN = secrets.token_urlsafe(24)
+TOKEN = secrets.token_urlsafe(32)    # opens everything; only Haul's own window gets it
+LIMITED = secrets.token_urlsafe(32)  # for the browser extension: add downloads and see those, nothing else
+EXTENSION = 'chrome-extension://ebekhdcnjblfknhcegemlhbiigjjiege'
+TICKETS = {}
 CSP = ("default-src 'none'; script-src 'nonce-{n}'; style-src 'unsafe-inline'; img-src 'self' data:; "
        "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+def new_ticket():
+    """Opens Haul's window once, within two minutes. Unlike the key itself it may show up in a list of programs."""
+    now = time.time()
+    for t in [t for t, end in list(TICKETS.items()) if end < now]:
+        TICKETS.pop(t, None)
+    ticket = secrets.token_urlsafe(24)
+    TICKETS[ticket] = now + 120
+    return ticket
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    timeout = 180
     haul = None
 
     def log_message(self, *a):
@@ -896,23 +1099,43 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
+    def version_string(self):
+        return 'Haul'
+
     def trusted(self):
-        """Only pages served by this app may talk to it, not websites you visit."""
+        """Websites you visit can try to reach programs on this computer. They get no answer at all,
+        so they can neither use Haul nor find out that it is there."""
         port = self.server.server_address[1]
-        return self.headers.get('Host') in (f'127.0.0.1:{port}', f'localhost:{port}')
+        own, origin, where = f'127.0.0.1:{port}', self.headers.get('Origin'), self.headers.get('Sec-Fetch-Site')
+        helper = self.headers.get('X-Haul-Extension')  # a website can't add this without asking first, which is refused
+        good = self.headers.get('Host') == own and origin in (None, f'http://{own}', EXTENSION) and \
+            (where in (None, 'same-origin', 'none') or bool(helper) or origin == EXTENSION)
+        if not good:
+            self.close_connection = True
+        return good
+
+    def rank(self):
+        """2: Haul's own window, 1: the browser extension, 0: nobody we know."""
+        given = (self.headers.get('X-Token') or '').encode()
+        return 2 if secrets.compare_digest(given, TOKEN.encode()) else 1 if secrets.compare_digest(given, LIMITED.encode()) else 0
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if not self.trusted():
-            return self.reply(403, {'error': 'Not allowed'})
+            return
         if path == '/':
+            if re.match(r'(Chrome|Edge|Brave|Safari) 1\.[01]\.', self.headers.get('X-Haul-Extension') or ''):
+                # The extension of Haul 1.2 looks for its key here. It then replaces itself with the new one.
+                return self.reply(200, f"TOKEN = '{LIMITED}'".encode(), 'text/plain')
             nonce = secrets.token_urlsafe(16)
-            page = (HERE / 'ui.html').read_text(encoding='utf-8').replace('__TOKEN__', TOKEN).replace('__NONCE__', nonce)
+            page = (HERE / 'ui.html').read_text(encoding='utf-8').replace('__NONCE__', nonce)
             return self.reply(200, page.encode(), 'text/html; charset=utf-8',
                               [('Content-Security-Policy', CSP.format(n=nonce)), ('Cache-Control', 'no-store')])
         if path == '/ping':
@@ -924,27 +1147,47 @@ class Handler(BaseHTTPRequestHandler):
                 kind = 'font/woff2' if m[1] == 'font' else 'image/png' if data[:4] == b'\x89PNG' else \
                     'image/webp' if data[8:12] == b'WEBP' else 'image/gif' if data[:3] == b'GIF' else \
                     'image/avif' if data[4:8] == b'ftyp' else 'image/jpeg'
-                return self.reply(200, data, kind, [('Cache-Control', 'max-age=604800')])
-        if path == '/api/state' and self.headers.get('X-Token') == TOKEN:
+                return self.reply(200, data, kind, [('Cache-Control', 'no-store' if m[1] == 'thumb' else 'max-age=604800')])
+        if path == '/api/state' and (rank := self.rank()):
             self.haul.saw_extension(self.headers.get('X-Haul-Extension'))
-            return self.reply(200, self.haul.state())
+            return self.reply(200, self.haul.state() if rank == 2 else self.haul.small_state())
         self.reply(404, {'error': 'Not found'})
 
-    def do_POST(self):
+    def do_OPTIONS(self):
+        self.close_connection = True
+
+    def open_door(self, path):
+        """The only things that work without a key."""
         size = int(self.headers.get('Content-Length') or 0)
-        if not self.trusted() or not secrets.compare_digest(self.headers.get('X-Token') or '', TOKEN) or size > 30_000_000:
-            self.close_connection = True
-            return self.reply(403, {'error': 'Not allowed'})
-        raw = self.rfile.read(size)
+        body = json.loads(self.rfile.read(size) or b'{}') if size < 2000 else {}
+        if path == '/pair' and (self.headers.get('Origin') == EXTENSION or
+                                (not self.headers.get('Origin') and (self.headers.get('X-Haul-Extension') or '').startswith('Safari '))):
+            return self.reply(200, {'token': LIMITED})
+        if path == '/open' and TICKETS.pop(str(body.get('ticket')), 0) > time.time():
+            return self.reply(200, {'token': TOKEN})
+        self.close_connection = True
+        self.reply(403, {'error': 'Not allowed'})
+
+    def do_POST(self):
+        if not self.trusted():
+            return
         h, path = self.haul, urllib.parse.urlsplit(self.path).path
         try:
+            size = int(self.headers.get('Content-Length') or 0)
+            if path in ('/pair', '/open'):
+                return self.open_door(path)
+            rank = self.rank()
+            if not rank or not 0 <= size <= 30_000_000 or (rank == 1 and path not in ('/api/add', '/api/cookies', '/api/offer')):
+                self.close_connection = True
+                return self.reply(403, {'error': 'Not allowed'})
+            raw = self.rfile.read(size)
             if path == '/api/torrent-file':
                 return self.reply(200, h.add_torrent_file(raw, urllib.parse.unquote(self.headers.get('X-Name') or 'Torrent')))
             b = json.loads(raw or b'{}')
             if path == '/api/probe':
                 out = h.probe(b['url'], b.get('playlist'))
             elif path == '/api/add':
-                out = h.add(b['items'], b.get('opts') or {})
+                out = h.add(b['items'], b.get('opts') or {}, browser=rank == 1)
             elif path == '/api/job':
                 out = h.act(b['id'], b['action'], b.get('value'))
             elif path == '/api/all':
@@ -957,9 +1200,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/pick-folder':
                 out = h.pick_folder()
             elif path == '/api/cookies':
-                out = h.use_cookies(b['id'], b['cookies'])
+                out = h.use_cookies(b['id'], b['cookies'], browser=rank == 1)
+            elif path == '/api/offer':
+                out = h.take_offer(b['url'])
+            elif path == '/api/ticket':
+                out = {'ticket': new_ticket()}
             elif path == '/api/extension':
                 out = h.extension_help(b['action'], b.get('browser'))
+            elif path == '/api/after':
+                out = h.set_after(b.get('action') or '')
+            elif path == '/api/haul':
+                out = h.install_haul() if b.get('install') else h.look_for_haul()
             elif path == '/api/whoami':
                 out = h.whoami()
             elif path == '/api/update':
@@ -980,10 +1231,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500, {'error': f"That didn't work: {e.strerror or e}"})
 
 
-def open_window(url):
+def open_window(base, page='', ticket=None):
     """A window of its own if a Chromium browser is there, otherwise a normal tab."""
     if os.environ.get('HAUL_NO_WINDOW'):
         return
+    url = f'{base}/{page}#ticket={ticket or new_ticket()}'
     try:
         if IS_WIN:
             roots = [os.environ.get(k) for k in ('ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA')]
@@ -1018,16 +1270,21 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = not IS_WIN  # on Windows this would let two programs share the port
 
 
+def call(port, path):
+    """Ask the Haul that is already running. Its key is in a file that only this user can read."""
+    req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', b'{}',
+                                 {'X-Token': read_json(DATA / 'port.json', {}).get('token', '')})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
+
+
 def ask_to_quit():
     """Used by the Windows installer before it replaces files."""
     port = already_running()
-    if not port:
-        return
-    req = urllib.request.Request(f'http://127.0.0.1:{port}/api/quit', b'{}',
-                                 {'X-Token': read_json(DATA / 'port.json', {}).get('token', '')})
-    try:
-        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5).close()
-    except OSError:
+    if not port or call(port, '/api/quit') is None:
         return
     for _ in range(40):
         if not already_running():
@@ -1044,11 +1301,14 @@ def page_for(args):
 
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
+    if not IS_WIN:
+        os.chmod(DATA, 0o700)  # nobody else on this computer looks inside
     if '--quit' in sys.argv:
         return ask_to_quit()
     page = page_for(sys.argv)
     if port := already_running():
-        return open_window(f'http://127.0.0.1:{port}/{page}')
+        answer = call(port, '/api/ticket')
+        return open_window(f'http://127.0.0.1:{port}', page, answer['ticket']) if answer else None
     if sys.stderr is None or not sys.stderr.isatty():
         sys.stdout = sys.stderr = open(DATA / 'haul.log', 'w', encoding='utf-8', buffering=1)
     haul = Handler.haul = Haul()
@@ -1066,7 +1326,8 @@ def main():
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *a: haul.quit.set())
     print(f'Haul is running at http://127.0.0.1:{port}/', file=sys.stderr)
-    open_window(f'http://127.0.0.1:{port}/{page}')
+    haul.base = f'http://127.0.0.1:{port}'
+    open_window(haul.base, page)
     while not haul.quit.wait(1):
         pass
     haul.close()

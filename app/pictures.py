@@ -1,5 +1,6 @@
 """Pictures, whole profiles, and media hidden in ordinary web pages."""
 import html
+import io
 import os
 import re
 import urllib.parse
@@ -11,7 +12,7 @@ PROFILE_KINDS = {'user', 'posts', 'reels', 'photos', 'timeline', 'media', 'profi
                  'section', 'tweets', 'album', 'set'}
 
 
-def setup(spec, cookie_text, proxy, cookie_file):
+def setup(spec, cookie_text, proxy):
     """Point gallery-dl at the same connection and sign-in as everything else."""
     from gallery_dl import config
     config.clear()
@@ -27,7 +28,16 @@ def setup(spec, cookie_text, proxy, cookie_file):
     host = urllib.parse.urlsplit(spec['url']).hostname or ''
     base = '.'.join(host.split('.')[-2:])
     if any(base in line.split('\t')[0] for line in cookie_text.splitlines()):
-        options['cookies'] = cookie_file
+        from gallery_dl import util
+        from gallery_dl.extractor.common import Extractor
+
+        def from_memory(self, source, load=Extractor.cookies_load):
+            if source != 'haul':
+                return load(self, source)
+            for cookie in util.cookiestxt_load(io.StringIO(cookie_text)):
+                self.cookies.set_cookie(cookie)
+        Extractor.cookies_load = from_memory
+        options['cookies'] = 'haul'
     elif spec['settings'].get('browser'):
         options['cookies'] = [spec['settings']['browser']]
     for key, value in options.items():

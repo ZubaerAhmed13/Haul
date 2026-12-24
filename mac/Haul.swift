@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var server: Process?
     private var quitting = false
     private var tries = 0
+    private var port = 0
     private var signIn: SignInWindow?
     private var browser: BrowserWindow?
     private var netAllowed = false
@@ -73,29 +74,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func waitForServer() {
-        findServer { port in
-            if let port = port { return self.show(port) }
+        findServer { port, key in
+            if let port = port { return self.show(port, key) }
             self.tries += 1
             if self.tries > 240 { return self.fail("The download part did not start.") }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.waitForServer() }
         }
     }
 
-    private func findServer(_ done: @escaping (Int?) -> Void) {
+    private func findServer(_ done: @escaping (Int?, String) -> Void) {
         guard let raw = try? Data(contentsOf: data.appendingPathComponent("port.json")),
               let json = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
-              let port = json["port"] as? Int, let url = URL(string: "http://127.0.0.1:\(port)/ping") else { return done(nil) }
+              let port = json["port"] as? Int, let key = json["token"] as? String,
+              let url = URL(string: "http://127.0.0.1:\(port)/ping") else { return done(nil, "") }
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 2
         URLSession(configuration: config).dataTask(with: url) { body, _, _ in
             let answer = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            DispatchQueue.main.async { done(answer?["app"] as? String == "haul" ? port : nil) }
+            DispatchQueue.main.async { done(answer?["app"] as? String == "haul" ? port : nil, key) }
         }.resume()
     }
 
-    private func show(_ port: Int) {
-        web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
+    private func show(_ port: Int, _ key: String) {
+        self.port = port
+        web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/#key=\(key)")!))
     }
 
     private func fail(_ reason: String) {
@@ -157,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         // Only Haul's own page may ask for this.
         guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "127.0.0.1",
+              message.frameInfo.securityOrigin.port == port,
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         let file = data.appendingPathComponent("cookies.txt")
         if action == "net" {
@@ -165,6 +169,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 signIn?.close()
                 browser?.block()
             }
+            return
+        }
+        if action == "front" {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
             return
         }
         if action == "safari" { return showSafariSettings() }
@@ -196,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
-        decisionHandler(url?.host == "127.0.0.1" || url?.scheme == "about" ? .allow : .cancel)
+        decisionHandler((url?.host == "127.0.0.1" && url?.port == port) || url?.scheme == "about" ? .allow : .cancel)
     }
 
     func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
@@ -351,12 +360,16 @@ final class SignInWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKHTTPCookie
             text += [(c.isHTTPOnly ? "#HttpOnly_" : "") + c.domain, wide ? "TRUE" : "FALSE", c.path, c.isSecure ? "TRUE" : "FALSE",
                      String(Int(c.expiresDate?.timeIntervalSince1970 ?? 0)), c.name, c.value].joined(separator: "\t") + "\n"
         }
-        try? FileManager.default.removeItem(at: file)
-        FileManager.default.createFile(atPath: file.path, contents: text.data(using: .utf8), attributes: [.posixPermissions: 0o600])
+        // Haul picks this file up within a second, encrypts it and deletes it. It must never see half of one.
+        let part = file.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: part)
+        FileManager.default.createFile(atPath: part.path, contents: text.data(using: .utf8), attributes: [.posixPermissions: 0o600])
+        rename(part.path, file.path)
     }
 
     static func signOut(_ file: URL, then: @escaping () -> Void) {
         try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: file.deletingPathExtension().appendingPathExtension("enc"))
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast, completionHandler: then)
     }
 }

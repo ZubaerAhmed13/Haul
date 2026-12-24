@@ -27,8 +27,8 @@ async function connect() {
   const tries = PORTS.map(async port => {
     const base = `http://127.0.0.1:${port}`
     if (JSON.parse((await http(base + '/ping', { wait: 1500 })).text).app !== 'haul') throw new Error('something else')
-    const page = (await http(base + '/', { wait: 3000 })).text
-    const token = /TOKEN = '([\w-]+)'/.exec(page)?.[1]
+    // Haul only answers its own extension, and gives it a key that can add downloads and nothing more.
+    const token = JSON.parse((await http(base + '/pair', { method: 'POST', body: '{}', wait: 3000 })).text).token
     if (!token) throw new Error('no key')
     return { base, token }
   })
@@ -224,7 +224,7 @@ async function useSignIn(id) {
 async function start(pick) {
   const state = await api('state')
   const [major, minor] = (state.version || '1.0').split('.').map(Number)
-  if (major < 1 || (major === 1 && minor < 2)) throw new Error('This needs Haul 1.2 or newer. Install the newest Haul first.')
+  if (major < 1 || (major === 1 && minor < 3)) throw new Error('This needs Haul 1.3 or newer. Install the newest Haul first.')
   const s = state.settings, q = await quality()
   const opts = { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor }
   if (q === 'mp3') Object.assign(opts, { mode: 'audio', audio: 'mp3' })
@@ -270,7 +270,8 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
       if (!/^https?:/.test(tab?.url || '')) return { note: 'nothing' }
       return { ...await decide(tab, await onScreen(tab.id)), title: clean(tab.title) }
     },
-    state: async () => { const s = await api('state'); renew(s); return { jobs: s.jobs.slice(0, 4), vpn: s.settings.vpn_only && !s.protected, base: link.base } },
+    state: async () => { const s = await api('state'); renew(s); return { jobs: s.jobs.slice(0, 4), vpn: s.settings.vpn_only && !s.protected } },
+    offer: async () => { await api('offer', { url: m.url }); return {} },
     start: () => start(m.pick),
   }
   if (inPage && !['video', 'status', 'signin', 'launch', 'media'].includes(m.do)) return

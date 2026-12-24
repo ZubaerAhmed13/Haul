@@ -46,6 +46,9 @@ Root: HKCU; Subkey: "Software\Classes\haul\shell\open\command"; ValueType: strin
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: "-s ""{app}\app\app.py"""; WorkingDir: "{app}\app"; Description: "{cm:LaunchProgram,Haul}"; Flags: nowait postinstall skipifsilent
 
+; after an update that Haul started itself
+Filename: "{app}\python\pythonw.exe"; Parameters: "-s ""{app}\app\app.py"""; WorkingDir: "{app}\app"; Flags: nowait; Check: Relaunch
+
 [UninstallRun]
 Filename: "{app}\python\python.exe"; Parameters: "-s ""{app}\app\app.py"" --quit"; Flags: runhidden; RunOnceId: "Quit"
 
@@ -54,6 +57,11 @@ Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\app"
 
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;

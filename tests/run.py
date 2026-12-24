@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 PY, APP = sys.argv[1:3]
@@ -24,7 +25,9 @@ for d in (DATA, MEDIA):
 B = 'http://127.0.0.1:8099'
 (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False, 'connections': 16}))
 ENV = {**os.environ, 'HAUL_DATA': str(DATA), 'HAUL_NO_WINDOW': '1', 'HAUL_OWN_FFMPEG': '1', 'NO_PROXY': '127.0.0.1',
-       'no_proxy': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1', 'HAUL_TEST_TUNNEL': str(ROOT / 'tunnel')}
+       'no_proxy': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1', 'HAUL_TEST_TUNNEL': str(ROOT / 'tunnel'),
+       'HAUL_TEST_COUNTDOWN': '4', 'HAUL_TEST_POWER': str(ROOT / 'power')}
+POWER = ROOT / 'power'
 if os.name != 'nt':
     ENV['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'  # like an app started from the Dock: no other FFmpeg around
 failed = []
@@ -44,7 +47,7 @@ def boot():
         time.sleep(0.25)
         try:
             url = 'http://127.0.0.1:%d' % json.loads((DATA / 'port.json').read_text())['port']
-            token = re.search(r"TOKEN = '(.*?)'", open_url(url + '/').read().decode())[1]
+            token = json.loads((DATA / 'port.json').read_text())['token']
             return
         except (OSError, ValueError):
             pass
@@ -221,10 +224,10 @@ try:
     api('job', {'id': j['id'], 'action': 'resume'})
     j = wait(j['id'])
     check('works after signing in', j['status'] == 'done' and api('state')['signed'], j.get('error'))
-    check('sign-in file unchanged', 'sessionid' in (DATA / 'cookies.txt').read_text())
+    check('sign-in is encrypted and the plain file gone', not (DATA / 'cookies.txt').exists() and b'sessionid' not in (DATA / 'cookies.enc').read_bytes())
 
     # a sign-in handed over by the browser extension, for one download only
-    (DATA / 'cookies.txt').unlink()
+    (DATA / 'cookies.enc').unlink()
     cookies = [{'domain': '127.0.0.1', 'path': '/', 'name': 'sessionid', 'value': 'abc', 'httpOnly': True}]
     j = wait(add(B + '/signin/clip.mp4'))
     check('sign-in is gone', j['status'] == 'error', j)
@@ -239,6 +242,49 @@ try:
     state = api('state')
     placed = DATA / 'Haul Browser Extension' / 'manifest.json'
     check('extension folder is ready', placed.exists() and json.loads(placed.read_text())['version'] == state['extension'], state['extension'])
+
+    # unpacking
+    with zipfile.ZipFile(MEDIA / 'photos.zip', 'w') as z:
+        z.writestr('trip/one.txt', 'hello')
+        z.writestr('trip/two.txt', 'world')
+    with zipfile.ZipFile(MEDIA / 'hostile.zip', 'w') as z:
+        z.writestr('../../escaped.txt', 'x')
+    j = wait(add(B + '/fast/photos.zip'))
+    check('unpacks an archive', j['status'] == 'done' and j['unpacked'] and (OUT / 'photos' / 'trip' / 'one.txt').exists() or (OUT / 'trip' / 'one.txt').exists(), (j, [str(f) for f in OUT.rglob('*.txt')]))
+    check('and keeps it', (OUT / 'photos.zip').exists())
+    j = wait(add(B + '/fast/hostile.zip'))
+    check('a hostile archive is refused but kept', j['status'] == 'done' and not j['unpacked'] and j['note'] and (OUT / 'hostile.zip').exists() and not list(ROOT.rglob('escaped.txt')), j)
+    api('settings', {'unpack': False})
+    j = wait(add(B + '/fast/photos.zip'))
+    check('unpacking can be switched off', j['status'] == 'done' and not j['unpacked'], j)
+    api('settings', {'unpack': True, 'unpack_delete': True})
+    api('job', {'id': j['id'], 'action': 'unpack'})
+    time.sleep(0.6)
+    k = wait(j['id'])
+    check('unpacks later when asked', k['status'] == 'done' and k['unpacked'], k)
+    j = wait(add(B + '/fast/photos.zip'))
+    check('deletes the archive only if you want', j['unpacked'] and not list(OUT.glob('photos (3).zip')) and (OUT / 'photos.zip').exists(), [f.name for f in OUT.iterdir()])
+    api('settings', {'unpack_delete': False})
+
+    # when everything is done
+    api('after', {'action': 'sleep'})
+    time.sleep(3)
+    check('does not sleep before anything was downloaded', not POWER.exists() and api('state')['finish_in'] is None)
+    i = add(B + '/slow/big.bin')
+    time.sleep(3)
+    check('nor while something runs', not POWER.exists() and api('state')['finish_in'] is None)
+    wait(i)
+    time.sleep(1)
+    check('counts down first', api('state')['finish_in'] is not None and not POWER.exists(), api('state')['after'])
+    api('after', {'action': ''})
+    time.sleep(5)
+    check('can be cancelled', not POWER.exists())
+    for what in ('sleep',) if sys.platform == 'darwin' else ('sleep', 'shutdown'):  # macOS would ask for permission
+        api('after', {'action': what})
+        wait(add(B + '/fast/clip.mp4'))
+        time.sleep(6)
+        check(f'then does it: {what}', POWER.exists() and POWER.read_text() == what and api('state')['after'] == '')
+        POWER.unlink(missing_ok=True)
 
     # VPN only: a pretend VPN with its own address, 127.0.0.2
     clients = lambda: json.load(open_url(B + '/_clients/'))
