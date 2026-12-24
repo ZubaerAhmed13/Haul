@@ -19,7 +19,7 @@ goto stop
 
 :unpacked
 if not exist "%BASE%" mkdir "%BASE%"
-if exist "%BASE%\env\ready-1" goto run
+if exist "%BASE%\env\ready-2" goto run
 echo Setting up Haul. This happens once and needs a few minutes.
 if exist "%HAUL_UV%" goto python
 
@@ -37,7 +37,7 @@ if exist "%BASE%\env" rmdir /s /q "%BASE%\env"
 if errorlevel 1 goto offline
 "%HAUL_UV%" pip install --python "%PY%" -r "%ROOT%\requirements.txt"
 if errorlevel 1 goto offline
-echo ready> "%BASE%\env\ready-1"
+echo ready> "%BASE%\env\ready-2"
 
 :run
 start "" /d "%ROOT%" "%BASE%\env\Scripts\pythonw.exe" "%ROOT%\app.py"

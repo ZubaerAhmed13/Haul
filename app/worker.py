@@ -6,6 +6,7 @@ If the app disappears, stdin closes and the worker stops. Partial data stays on
 disk, so the next run carries on from the same byte.
 """
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -325,6 +326,13 @@ def load_ytdlp():
         LIMIT.consume(delta)
     FileDownloader.slow_down = slow_down
 
+    # FFmpeg would open its own connection and go around the VPN or a SOCKS proxy.
+    from yt_dlp.downloader.external import FFmpegFD
+    if PRIVATE:
+        def refuse(self, *args, **kwargs):
+            raise RuntimeError('VPN_FFMPEG')
+        FFmpegFD.real_download = refuse
+
     # The small FFmpeg package has no ffprobe; ffmpeg itself can tell the length.
     original_duration = FFmpegPostProcessor._get_real_video_duration
 
@@ -402,6 +410,7 @@ def load_ytdlp():
 
 
 CONNECTIONS = 16
+PRIVATE = False  # traffic is tied to a VPN or a SOCKS proxy
 
 
 class Log:
@@ -432,10 +441,33 @@ def base_opts(spec):
     if spec.get('ffmpeg'):
         opts['ffmpeg_location'] = spec['ffmpeg']
     if s.get('proxy'):
-        opts['proxy'] = s['proxy']
+        opts['proxy'] = proxy_of(s)
+    if spec.get('bind'):
+        # Every connection must leave from the VPN's own address. If the VPN drops, that
+        # address is gone, so connections fail instead of using the normal line.
+        opts['source_address'] = spec['bind']
+    headers = {k: v for k, v in (('Referer', spec['opts'].get('referer')), ('User-Agent', spec['opts'].get('agent'))) if v}
+    if headers:
+        opts['http_headers'] = headers
+    if text := site_cookies(spec):
+        opts['cookiefile'] = io.StringIO(text)
     if s.get('browser'):
         opts['cookiesfrombrowser'] = (s['browser'], None, None, None)
     return opts
+
+
+def proxy_of(s):
+    # socks5h also looks up website names through the proxy, not through your provider.
+    return re.sub(r'^socks5://', 'socks5h://', s.get('proxy') or '')
+
+
+def site_cookies(spec):
+    """Sign-ins made in Haul's own window."""
+    try:
+        with open(os.path.join(spec['data'], 'cookies.txt'), encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return ''
 
 
 def is_site(url):
@@ -494,14 +526,15 @@ def file_name(disp, url, ctype):
     return root + ext[:40]
 
 
-def save_thumb(ydl, spec, url):
+def save_thumb(ydl, spec, url, headers=None):
     if not url or not url.startswith('http'):
         return None
     name = hashlib.sha1(url.encode()).hexdigest()
     path = os.path.join(spec['data'], 'thumbs', name)
     try:
         if not os.path.exists(path):
-            resp = ydl.urlopen(url)
+            from yt_dlp.networking import Request
+            resp = ydl.urlopen(Request(url, headers=headers or {}))
             data = resp.read(3_000_001)
             image = data[:3] == b'\xff\xd8\xff' or data[:4] in (b'\x89PNG', b'GIF8') or data[8:12] in (b'WEBP', b'ftyp')
             if len(data) > 3_000_000 or not image:
@@ -528,6 +561,184 @@ def describe(info):
     return [{'res': h, 'size': heights[h]} for h in sorted(heights, reverse=True)]
 
 
+# ---------------------------------------------------------------- pictures
+
+def clean_name(text):
+    return file_name('', 'http://x/' + urllib.parse.quote(str(text), safe=''), '')
+
+
+def use_picture_engine(spec):
+    import pictures
+    pictures.setup(spec, site_cookies(spec), proxy_of(spec['settings']))
+    return pictures
+
+
+def may_have_pictures(error):
+    return explain(error)['code'] in ('none', 'login', 'other', 'gone')
+
+
+def find_other_media(spec, ydl, error):
+    """No video by the usual way: look for streams in the page, then for pictures.
+
+    Returns ('streams' or 'pictures', title, items), or raises the better explanation."""
+    engine = use_picture_engine(spec)
+    try:
+        items = engine.post(spec['url'], clean_name)
+        if items:
+            return 'pictures', '', items
+        if explain(error)['code'] in ('none', 'other'):
+            title, items = engine.streams_in_page(ydl, spec['url'])
+            if items:
+                return 'streams', title, items
+            items = engine.pictures_in_page(ydl, spec['url'], clean_name)
+            if items:
+                return 'pictures', items[0]['text'], items
+    except Exception as e:
+        print('Nothing else either:', repr(e), file=sys.stderr)
+        if explain(error)['code'] == 'none' and explain(e)['code'] not in ('none', 'other'):
+            raise e from None
+    raise error
+
+
+def is_photo_link(url):
+    """Posts that can mix photos and videos, where yt-dlp would leave out the photos."""
+    return bool(re.match(r'https?://(www\.)?instagram\.com/([\w.]+/)?p/', url))
+
+
+def mixed_post(spec):
+    """Pictures of such a post, or nothing if it is just one video."""
+    if not is_photo_link(spec['url']) or spec['opts'].get('mode') == 'audio':
+        return []
+    try:
+        items = use_picture_engine(spec).post(spec['url'], clean_name)
+    except Exception as e:
+        print('Picture engine:', repr(e), file=sys.stderr)
+        return []
+    return [] if len(items) == 1 and items[0]['video'] else items
+
+
+def show_pictures(spec, ydl, items):
+    first = next((i for i in items if not i['video']), None)
+    title = items[0]['text'] or (f"Post by {items[0]['by']}" if items[0]['by'] else 'Pictures')
+    emit('result', kind='gallery', title=title, by=items[0]['by'],
+         thumb=save_thumb(ydl, spec, first['url'], first['headers']) if first else None,
+         entries=[{'title': i['name'], 'url': spec['url'], 'item': n, 'video': i['video']} for n, i in enumerate(items, 1)])
+
+
+def download_pictures(spec, ydl, items):
+    from yt_dlp.networking import Request
+    from yt_dlp.utils import sanitize_filename
+    picks = set(spec['opts'].get('picks') or [])
+    items = [i for n, i in enumerate(items, 1) if not picks or n in picks]
+    if not items:
+        raise RuntimeError('No video formats found on this page')
+    title = items[0]['text'] or f"Post by {items[0]['by'] or 'someone'}"
+    first = next((i for i in items if not i['video']), None)
+    emit('meta', kind='gallery', title=title, by=items[0]['by'], count=len(items),
+         thumb=save_thumb(ydl, spec, first['url'], first['headers']) if first else None)
+    done, speed, count, last = 0, Speed(), len(items), 0
+    for n, item in enumerate(items):
+        part = os.path.join(spec['tmp'], item['name'])
+        if os.path.exists(part):  # finished before a pause
+            done += os.path.getsize(part)
+            continue
+        resp = ydl.urlopen(Request(item['url'], headers=item['headers']))
+        size, got = int(resp.headers.get('Content-Length') or 0), 0
+        with open(part + '.part', 'wb') as f:
+            while chunk := resp.read(65536):
+                f.write(chunk)
+                got += len(chunk)
+                done += len(chunk)
+                LIMIT.consume(len(chunk))
+                if time.monotonic() - last > 0.3:
+                    last = time.monotonic()
+                    share = got / size if size else 0.5
+                    emit('progress', done=done, total=None, speed=speed.add(done), live=1, eta=None, frag=[n + 1, count],
+                         segs=[[k / count, (k + (1 if k < n else share if k == n else 0)) / count, (k + 1) / count]
+                               for k in range(min(count, 96))])
+        resp.close()
+        if size and got != size and not resp.headers.get('Content-Encoding'):
+            raise ConnectionError('The connection closed early')
+        os.replace(part + '.part', part)
+    folder = target_folder(spec, 'picture', '', spec['url'])
+    os.makedirs(folder, exist_ok=True)
+    if count == 1:
+        final = unique(os.path.join(folder, items[0]['name']))
+        os.replace(os.path.join(spec['tmp'], items[0]['name']), final)
+    else:
+        final = unique(os.path.join(folder, sanitize_filename(f"{items[0]['by']} {title}".strip()[:80]).strip(' .') or 'Pictures'))
+        os.makedirs(final)
+        for item in items:
+            os.replace(os.path.join(spec['tmp'], item['name']), os.path.join(final, item['name']))
+    emit('done', path=final, size=done)
+
+
+def download_profile(spec, ydl):
+    """Every photo and video of a profile, slowly. What is already there is skipped."""
+    from yt_dlp.networking import Request
+    engine = use_picture_engine(spec)
+    site, name = engine.profile_of(spec['url']) or ('', 'Profile')
+    want, limit = spec['opts'].get('want') or 'all', int(spec['opts'].get('newest') or 0)
+    folder = os.path.join(target_folder(spec, 'picture', '', spec['url']), clean_name(f'{site.capitalize()} {name}'))
+    os.makedirs(folder, exist_ok=True)
+    emit('meta', kind='profile', title=f'{name} on {site.capitalize()}', by=name)
+    state = {'posts': 0, 'new': 0, 'old': 0, 'bytes': 0, 'last': 0, 'thumb': False}
+    speed = Speed()
+
+    def report(force=False):
+        if force or time.monotonic() - state['last'] > 0.4:
+            state['last'] = time.monotonic()
+            emit('progress', done=state['bytes'], total=None, speed=speed.add(state['bytes']), live=1, eta=None,
+                 count=state['new'], known=state['old'])
+
+    class Enough(Exception):
+        pass
+
+    def on_post():
+        state['posts'] += 1
+        if limit and state['posts'] > limit:
+            raise Enough
+
+    def on_file(item):
+        if (want == 'photos' and item['video']) or (want == 'videos' and not item['video']):
+            return
+        final = os.path.join(folder, item['name'])
+        if os.path.exists(final):
+            state['old'] += 1
+            return report()
+        part = os.path.join(spec['tmp'], 'file.part')
+        resp = ydl.urlopen(Request(item['url'], headers=item['headers']))
+        size, got = int(resp.headers.get('Content-Length') or 0), 0
+        with open(part, 'wb') as f:
+            while chunk := resp.read(65536):
+                f.write(chunk)
+                got += len(chunk)
+                state['bytes'] += len(chunk)
+                LIMIT.consume(len(chunk))
+                report()
+        resp.close()
+        if size and got != size and not resp.headers.get('Content-Encoding'):
+            raise ConnectionError('The connection closed early')
+        os.replace(part, final)
+        state['new'] += 1
+        if not state['thumb'] and not item['video']:
+            state['thumb'] = True
+            emit('meta', thumb=save_thumb(ydl, spec, item['url'], item['headers']))
+        report(True)
+
+    url = spec['url']
+    if site == 'instagram':
+        from gallery_dl import config
+        config.set(('extractor', 'instagram'), 'include', 'reels' if want == 'videos' else 'posts')
+    try:
+        engine.walk(url, clean_name, on_file, on_post)
+    except Enough:
+        pass
+    if not state['new'] and not state['old']:
+        raise RuntimeError('PROFILE_EMPTY')
+    emit('done', path=folder, size=state['bytes'], count=state['new'], known=state['old'])
+
+
 # ------------------------------------------------------------- the four jobs
 
 def probe(spec):
@@ -535,12 +746,28 @@ def probe(spec):
     url = spec['url']
     opts = {**base_opts(spec), 'extract_flat': 'in_playlist', 'skip_download': True, 'playlistend': 1000}
     with yt_dlp.YoutubeDL(opts) as ydl:
+        profile = use_picture_engine(spec).profile_of(url)
+        if profile and (profile[0] == 'instagram' or not is_site(url)):
+            return emit('result', kind='profile', title=f'{profile[1]} on {profile[0].capitalize()}', by=profile[1], site=profile[0])
         if not is_site(url):
             s = sniff(ydl, url)
             s.pop('resp').close()
             if s['kind'] != 'video':
                 return emit('result', kind=s['kind'], title=s['name'], size=s['size'], split=s['split'])
-        info = ydl.extract_info(url, download=False)
+        if not spec.get('playlist') and (items := mixed_post(spec)):
+            return show_pictures(spec, ydl, items)
+        try:
+            info = ydl.extract_info(url, download=False)
+        except Exception as e:
+            if not may_have_pictures(e):
+                raise
+            kind, title, items = find_other_media(spec, ydl, e)
+            if kind == 'pictures':
+                return show_pictures(spec, ydl, items)
+            many = len(items) > 1
+            return emit('result', kind='video', title=title or url, by='', site='', entries=[
+                {'title': f'{title or "Video"} ({n})' if many else title or 'Video', 'url': i['url'], 'ref': i['ref']}
+                for n, i in enumerate(items, 1)])
         common = {
             'kind': 'video', 'title': info.get('title') or url, 'by': info.get('uploader') or info.get('channel') or '',
             'site': info.get('extractor_key') or '',
@@ -588,6 +815,8 @@ def mark_downloaded(path):
 def download_file(spec, ydl, s):
     from yt_dlp.networking import Request
     resp, total = s['resp'], s['size']
+    if spec['opts'].get('name'):
+        s['name'] = clean_name(spec['opts']['name'])[:120] + os.path.splitext(s['name'])[1]
     folder = target_folder(spec, 'file', s['name'], spec['url'])
     emit('meta', kind='file', title=s['name'], total=total)
     part = os.path.join(spec['tmp'], 'file.part')
@@ -645,7 +874,7 @@ def target_folder(spec, kind, name, url):
     folder, how = spec['settings']['folder'], spec['settings'].get('sort')
     if how == 'type':
         if kind != 'file':
-            return os.path.join(folder, {'audio': 'Music', 'video': 'Video'}.get(kind, 'Torrents'))
+            return os.path.join(folder, {'audio': 'Music', 'video': 'Video', 'picture': 'Pictures'}.get(kind, 'Torrents'))
         ext = os.path.splitext(name)[1].lower()
         return os.path.join(folder, next((k for k, v in KINDS.items() if ext and ext in v.split()), 'Other'))
     if how == 'site':
@@ -666,19 +895,22 @@ def video_opts(spec, yt_dlp, extras):
     o, s = spec['opts'], spec['settings']
     audio = o.get('mode') == 'audio'
     q = '' if audio else '%(height& {}p|)s'
+    own = clean_name(o['name'])[:120] if o.get('name') else ''
+    name = own.replace('%', '%%') or '%(title).120B [%(id).40B]'
     clip = o.get('clip')
     cut = f' {int(clip[0])}-{int(clip[1]) if clip[1] else "end"}s' if clip else ''
     opts = {
         **base_opts(spec),
-        'paths': {'home': target_folder(spec, 'audio' if audio else 'video', '', spec['url']), 'temp': spec['tmp']},
-        'outtmpl': {'default': f'%(title).120B [%(id).40B]{q}{cut}.%(ext)s'},
+        # Finished in the job's own folder, so files you already have are never reused or replaced.
+        'paths': {'home': os.path.join(spec['tmp'], 'ready'), 'temp': spec['tmp']},
+        'outtmpl': {'default': f'{name}{q}{cut}.%(ext)s'},
         'windowsfilenames': True, 'concurrent_fragment_downloads': min(8, CONNECTIONS), 'overwrites': False,
         'postprocessors': [], 'updatetime': False,
     }
     pps = opts['postprocessors']
     if spec.get('item'):
         opts.update(playlist_items=str(spec['item']), noplaylist=False)
-    if clip:
+    if clip and not PRIVATE:
         opts['download_ranges'] = yt_dlp.utils.download_range_func(None, [(clip[0], clip[1] or float('inf'))])
         opts['force_keyframes_at_cuts'] = True
     sponsor = o.get('sponsor') and not clip
@@ -714,6 +946,24 @@ def video_opts(spec, yt_dlp, extras):
     return opts
 
 
+def cutter(ydl, start, end):
+    """Cuts on this computer. Needs the whole video first, but no second connection."""
+    from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+    from yt_dlp.utils import prepend_extension
+
+    class Cut(FFmpegPostProcessor):
+        def run(self, info):
+            path = info['filepath']
+            temp = prepend_extension(path, 'cut')
+            encode = ['-c:v', 'libx264', '-crf', '18', '-preset', 'veryfast'] if path.endswith(('.mp4', '.mkv', '.mov')) else []
+            length = ['-t', str(end - start)] if end else []
+            emit('stage', text='Cutting out your part')
+            self.real_run_ffmpeg([(path, ['-ss', str(start), *length])], [(temp, encode)])
+            os.replace(temp, path)
+            return [], info
+    return Cut(ydl)
+
+
 def download_video(spec, yt_dlp, extras=True):
     parts, state = {}, {'last': 0, 'meta': False, 'final': None}
 
@@ -721,7 +971,7 @@ def download_video(spec, yt_dlp, extras=True):
         if state['meta']:
             return
         state['meta'] = True
-        emit('meta', kind='video', title=info.get('title') or spec['url'], by=info.get('uploader') or '',
+        emit('meta', kind='video', title=spec['opts'].get('name') or info.get('title') or spec['url'], by=info.get('uploader') or '',
              site=info.get('extractor_key'), duration=info.get('duration'))
         emit('meta', thumb=save_thumb(ydl, spec, info.get('thumbnail')))
 
@@ -762,13 +1012,19 @@ def download_video(spec, yt_dlp, extras=True):
             return super().process_info(info)
 
     with YDL(opts) as ydl:
+        if PRIVATE and spec['opts'].get('clip'):
+            ydl._pps['post_process'].insert(0, cutter(ydl, *spec['opts']['clip']))
         info = ydl.extract_info(spec['url'], download=True)
         if info and info.get('entries') is not None:
             info = next((e for e in info['entries'] if e), None)
         done = (info or {}).get('requested_downloads') or []
         if not done or not os.path.exists(done[0].get('filepath', '')):
             raise RuntimeError('; '.join(opts['logger'].errors) or 'Nothing was downloaded')
-        path = done[0]['filepath']
+        ready = done[0]['filepath']
+        folder = target_folder(spec, 'audio' if spec['opts'].get('mode') == 'audio' else 'video', '', spec['opts'].get('referer') or spec['url'])
+        os.makedirs(folder, exist_ok=True)
+        path = unique(os.path.join(folder, os.path.basename(ready)))
+        os.replace(ready, path)
         emit('done', path=path, size=os.path.getsize(path), res=info.get('height'),
              codec=(info.get('vcodec') or '').split('.')[0])
 
@@ -778,6 +1034,13 @@ def download(spec):
         return download_torrent(spec)
     yt_dlp = load_ytdlp()
     audio = spec['opts'].get('mode') == 'audio'
+    if not spec.get('item') and not audio:
+        profile = use_picture_engine(spec).profile_of(spec['url'])
+        if profile and (spec.get('kind') == 'profile' or profile[0] == 'instagram' or not is_site(spec['url'])):
+            if spec.get('kind') != 'profile':  # one of several pasted links: nobody chose an amount
+                spec['opts'].setdefault('newest', 100)
+            with yt_dlp.YoutubeDL(base_opts(spec)) as ydl:
+                return download_profile(spec, ydl)
     if not spec.get('item') and not is_site(spec['url']):
         with yt_dlp.YoutubeDL(base_opts(spec)) as ydl:
             s = sniff(ydl, spec['url'])
@@ -792,13 +1055,30 @@ def download(spec):
             if s['kind'] == 'file' and not wants_video_tools:
                 return download_file(spec, ydl, s)
             s['resp'].close()
-    try:
-        download_video(spec, yt_dlp)
-    except Exception as e:
+    if not spec.get('item') and (items := mixed_post(spec)):
+        with yt_dlp.YoutubeDL(base_opts(spec)) as ydl:
+            return download_pictures(spec, ydl, items)
+    if spec.get('kind') != 'gallery':
+        try:
+            return download_video(spec, yt_dlp)
+        except Exception as e:
+            error = e
         # A missing subtitle or cover must not cost you the video.
-        if re.search(r'subtitle|thumbnail|EmbedThumbnail|mutagen', str(e), re.I):
+        if re.search(r'subtitle|thumbnail|EmbedThumbnail|mutagen', str(error), re.I):
             return download_video(spec, yt_dlp, extras=False)
-        raise
+        if spec.get('item') or not may_have_pictures(error):
+            raise error
+    else:
+        error = RuntimeError('No video formats found on this page')
+    with yt_dlp.YoutubeDL(base_opts(spec)) as ydl:
+        kind, title, items = find_other_media(spec, ydl, error)
+        if kind == 'pictures':
+            if audio or spec['opts'].get('clip'):
+                raise error
+            return download_pictures(spec, ydl, items)
+    first = items[0]
+    spec['opts'].update(referer=first['ref'], name=spec['opts'].get('name') or title)
+    download_video({**spec, 'url': first['url']}, yt_dlp)
 
 
 def download_torrent(spec):
@@ -807,11 +1087,16 @@ def download_torrent(spec):
         import libtorrent as lt
     except ImportError:
         raise RuntimeError('TORRENT_OFF')
+    bind = spec.get('bind')
+    if spec['settings'].get('proxy') and not bind:
+        raise RuntimeError('TORRENT_PROXY')
     folder = target_folder(spec, 'torrent', '', '')
     os.makedirs(folder, exist_ok=True)
+    tied = {'listen_interfaces': f'{bind}:0', 'outgoing_interfaces': bind, 'enable_lsd': False,
+            'anonymous_mode': True} if bind else {}
     ses = lt.session({'listen_interfaces': '0.0.0.0:0,[::]:0', 'alert_mask': 0, 'user_agent': 'Haul',
                       'upload_rate_limit': 100_000, 'enable_upnp': False, 'enable_natpmp': False,
-                      'enable_lsd': True, 'allow_multiple_connections_per_ip': True})
+                      'enable_lsd': True, 'allow_multiple_connections_per_ip': True, **tied})
     if spec.get('torrent'):
         params = lt.add_torrent_params()
         params.ti = lt.torrent_info(spec['torrent'])
@@ -848,18 +1133,22 @@ def download_torrent(spec):
 # ------------------------------------------------------------------- errors
 
 ERRORS = [
+    ('none', r'PROFILE_EMPTY', 'No photos or videos were found on this profile. If it is private, only its followers can see them.'),
+    ('vpn', r'as source address|assign requested address|Errno (49|99)\b|WinError 10049',
+     'The VPN connection dropped, so Haul stopped before anything went over your normal line.'),
+    ('private', r'VPN_FFMPEG', "This kind of stream can't be kept inside the VPN or proxy, so Haul did not load it."),
+    ('private', r'TORRENT_PROXY', 'Torrents would go around the proxy, so Haul did not start this one. Use a VPN instead.'),
     ('drm', r'\bDRM\b', "This video is copy-protected (DRM), so it can't be downloaded."),
     ('torrent', r'TORRENT_OFF', 'Torrents are switched off. Turn them on in Settings, then try again.'),
     ('cookies', r'could not (copy|find|decrypt).*cookie|cookies? database|failed to decrypt|Operation not permitted.*Cookies',
      "Haul couldn't read your sign-in from that browser. Firefox works most reliably: sign in to the site there, "
      'then choose Firefox in Settings.'),
-    ('login', r'sign in|log ?in|logged.in|--cookies|private video|members.only|account|rate-limit reached|empty media response',
-     'The site only shows this to signed-in people. Sign in to the site in Firefox, then choose Firefox under '
-     'Settings, Sign-in.'),
+    ('login', r'sign in|log ?in|logged.in|login page|AuthRequired|Authentication|--cookies|private video|members.only|account|rate-limit reached|empty media response',
+     'The site only shows this to signed-in people.'),
     ('geo', r'(not|un)available (in|from) your (country|location)|geo.?restrict', "The site doesn't offer this in your country."),
     ('gone', r'HTTP Error (404|410)|video unavailable|has been removed|no longer available|does not exist',
      'This is no longer there. Check the link.'),
-    ('none', r'Unsupported URL|No video formats|no video could be found|There.s no video',
+    ('none', r'Unsupported URL|No video formats|no video could be found|There.s no video|There is no video in this post',
      'No video was found on that page. Open the video itself and copy that link.'),
     ('disk', r'No space left|not enough space|Errno 28', 'The disk is full. Free up some space, then try again.'),
     ('denied', r'Permission denied|Access is denied|Operation not permitted|Read-only file',
@@ -870,11 +1159,13 @@ ERRORS = [
     ('network', r'timed? ?out|connection|resolve|getaddrinfo|network|unreachable|SSL|closed early|IncompleteRead',
      'The connection failed. Check your internet connection.'),
 ]
-RETRY = {'network', 'busy', 'other'}
+RETRY = {'network', 'busy', 'other', 'vpn'}
 
 
 def explain(e):
     text = re.sub(r'\x1b\[[\d;]*m', '', str(e) or repr(e))
+    if type(e).__name__ in ('AuthRequired', 'AuthenticationError', 'AuthorizationError'):
+        text = f'AuthRequired: {text}'
     if getattr(e, 'errno', None) == 28:
         text += ' No space left'
     for code, pattern, message in ERRORS:
@@ -915,18 +1206,28 @@ def save_position():
             pass
 
 
+def whoami(spec):
+    """What a website sees of you, over exactly the connection that downloads use."""
+    yt_dlp = load_ytdlp()
+    with yt_dlp.YoutubeDL(base_opts({**spec, 'data': ''})) as ydl:
+        text = ydl.urlopen('https://www.cloudflare.com/cdn-cgi/trace').read().decode()
+    seen = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+    emit('result', ip=seen.get('ip'), country=seen.get('loc'))
+
+
 def main():
-    global CONNECTIONS
+    global CONNECTIONS, PRIVATE
     sys.stdin.reconfigure(encoding='utf-8')
     spec = json.loads(sys.stdin.readline())
     CONNECTIONS = int(spec['settings'].get('connections') or 16)
     if spec.get('ffmpeg'):  # yt-dlp ignores ffmpeg_location when it cuts out a part, but it does search PATH
         os.environ['PATH'] = os.path.dirname(spec['ffmpeg']) + os.pathsep + os.environ.get('PATH', '')
+    PRIVATE = bool(spec.get('bind')) or (spec['settings'].get('proxy') or '').startswith('socks')
     LIMIT.set(spec.get('rate'))
     threading.Thread(target=listen, daemon=True).start()
     code = 0
     try:
-        {'probe': probe, 'download': download}[spec['task']](spec)
+        {'probe': probe, 'download': download, 'whoami': whoami}[spec['task']](spec)
     except BaseException as e:
         import traceback
         traceback.print_exc()

@@ -9,7 +9,7 @@ case "$(uname -m)" in
   *) TARGET=x86_64-apple-darwin; SUM=77f5ca26c0de20e992a3677a174fe1121ee25c36f9b1434a863f75bf077a05eb ;;
 esac
 export UV_PYTHON_INSTALL_DIR="$BASE/python" UV_CACHE_DIR="$BASE/uv-cache" UV_NO_CONFIG=1 HAUL_UV="$BASE/uv"
-READY="$BASE/env/ready-1"
+READY="$BASE/env/ready-2"
 
 fail() { echo; echo "$1"; echo "Then start this file again."; read -r -p "Press Enter to close." _; exit 1; }
 

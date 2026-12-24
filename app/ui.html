@@ -33,8 +33,8 @@ h3{font:650 16px/1.3 Instrument,sans-serif;margin:0 0 10px}
 .muted{color:var(--soft)}
 svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #tools{grid-column:1/3;display:flex;align-items:center;gap:3px;padding:8px 14px;background:var(--deck);border-bottom:1px solid var(--line)}
-#tools h1{width:170px;padding-left:8px}
-#tools button.t{display:flex;flex-direction:column;align-items:center;gap:2px;border-color:transparent;background:none;padding:6px 10px;min-width:66px;font-size:13px;line-height:1.2}
+#tools h1{padding:0 16px 0 8px}
+#tools button.t{display:flex;flex-direction:column;align-items:center;gap:2px;border-color:transparent;background:none;padding:6px 8px;min-width:58px;font-size:13px;line-height:1.2;white-space:nowrap}
 #tools button.t:hover:not(:disabled){background:var(--sunk)}
 #tools button.t:disabled{opacity:.4}
 #tools button.t.go{background:var(--hull);color:var(--on)}#tools button.t.go:hover{background:var(--hull);filter:brightness(1.08)}
@@ -46,7 +46,8 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 #side button:hover{background:var(--sunk)}
 #side button[aria-current=true]{background:var(--ink);color:var(--ground)}#side button[aria-current=true] b{color:inherit}
 #side hr{width:auto;border:0;border-top:1px solid var(--line);margin:9px 10px}
-#side .rate{margin-top:auto;padding:12px 10px 2px;color:var(--soft);font-size:14px}.rate b{display:block;color:var(--ink);font:700 19px/1.3 Bricolage,sans-serif}
+#shield{margin-top:auto!important;font-size:14px;white-space:normal;line-height:1.25;color:var(--soft)}#shield.ok{color:var(--done)}#shield.stop{color:var(--buoy)}
+#side .rate{padding:12px 10px 2px;color:var(--soft);font-size:14px}.rate b{display:block;color:var(--ink);font:700 19px/1.3 Bricolage,sans-serif}
 #work{display:flex;flex-direction:column;min-height:0;background:var(--deck);border-left:1px solid var(--line)}
 #scroll{flex:1;overflow:auto;min-height:0}
 table{width:100%;border-collapse:collapse;table-layout:fixed}
@@ -57,7 +58,7 @@ td{padding:7px 10px;border-bottom:1px solid color-mix(in srgb,var(--line) 55%,tr
 td:first-child,th:first-child{width:38px;padding:0 0 0 14px}
 tbody tr{cursor:default}tbody tr:hover{background:color-mix(in srgb,var(--sunk) 45%,transparent)}
 tbody tr.on{background:color-mix(in srgb,var(--hull) 17%,var(--deck))}
-.c-size{width:104px}.c-prog{width:26%}.c-speed{width:98px}.c-left{width:104px}.c-date{width:122px}
+.c-size{width:104px}.c-prog{width:21%}.c-speed{width:98px}.c-left{width:104px}.c-date{width:122px}
 .file{display:flex;gap:11px;align-items:center}
 .file>span{overflow:hidden;text-overflow:ellipsis}
 .pic{width:52px;height:32px;border-radius:4px;background:var(--sunk);display:grid;place-items:center;overflow:hidden;color:var(--soft);font-weight:650;font-size:12px;flex:none}
@@ -118,7 +119,7 @@ details{margin-top:14px}summary{cursor:pointer;color:var(--hull);font-weight:550
 @keyframes slide{to{transform:translateX(26px)}}
 .hold.busy::after{left:-28px}
 .paused .hold i{opacity:.55}
-dialog{border:0;border-radius:12px;background:var(--ground);color:var(--ink);padding:0;width:min(680px,calc(100vw - 32px));max-height:calc(100vh - 48px)}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--ground);color:var(--ink);padding:0;width:min(680px,calc(100vw - 32px));max-height:calc(100vh - 48px)}
 dialog::backdrop{background:rgb(8 22 42/.55)}
 .dhead{position:sticky;top:0;background:var(--ground);display:flex;justify-content:space-between;align-items:center;padding:18px 24px 12px;z-index:1}
 .set{padding:16px 0;margin:0 24px;border-top:1px solid var(--line);display:grid;gap:13px}
@@ -136,6 +137,7 @@ dialog::backdrop{background:rgb(8 22 42/.55)}
 <header id="tools">
   <h1>Haul</h1>
   <button class="t go" id="t-add">Add link</button>
+  <button class="t" id="t-browse" hidden>Browse</button>
   <hr>
   <button class="t" id="t-start">Start</button>
   <button class="t" id="t-pause">Pause</button>
@@ -187,9 +189,20 @@ dialog::backdrop{background:rgb(8 22 42/.55)}
     <label class="check"><input type="checkbox" data-set="window_on"><span>Only download between these hours</span></label>
     <div class="row"><label><span>From</span><input type="time" data-set="window_from"></label><label><span>Until</span><input type="time" data-set="window_to"></label></div>
   </div>
+  <div class="set" id="privacy"><h3>Privacy</h3>
+    <label class="check"><input type="checkbox" data-set="vpn_only"><span>Only download through my VPN. If it drops, stop at once and wait until it is back.</span></label>
+    <p>Haul needs a VPN app that is already installed and connected. The VPN hides your address from websites, and the sites you visit from your internet provider. The VPN company itself can still see your connection, and a site where you sign in still knows your account.</p>
+    <div class="row"><button id="whoami">Show what websites see</button></div>
+    <p id="seen" role="status" hidden></p>
+    <label class="check"><input type="checkbox" data-set="forget"><span>Forget finished downloads when Haul closes. Your files stay.</span></label>
+    <label><span>Proxy (optional, some VPN services offer one)</span><input type="text" data-set="proxy" placeholder="socks5://127.0.0.1:1080"></label>
+  </div>
   <div class="set"><h3>Sign-in</h3>
-    <p>For your own private or members-only videos, Haul can use the sign-in you already have in a browser. Your password is never read. Use this sparingly: sites may restrict accounts that download a lot.</p>
-    <label><span>Use the sign-in from</span><select data-set="browser"><option value="">None</option><option value="firefox">Firefox (most reliable)</option><option value="safari">Safari</option><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option></select></label>
+    <p>Instagram and some other sites only answer when you are signed in. Haul never sees or saves your password, only the sign-in the site gives out. Use it sparingly: sites may restrict accounts that download a lot.</p>
+    <div class="row" id="signRow" hidden></div>
+    <p id="signed"></p>
+    <div class="row"><button id="signout" hidden>Sign out everywhere</button></div>
+    <label><span>Or use the sign-in from a browser</span><select data-set="browser"><option value="">None</option><option value="firefox">Firefox (most reliable)</option><option value="safari">Safari</option><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option></select></label>
     <p id="cookieHint"></p>
   </div>
   <div class="set"><h3>Send links from your browser</h3>
@@ -205,8 +218,7 @@ dialog::backdrop{background:rgb(8 22 42/.55)}
     <p>Off by default. While a torrent downloads, your computer also uploads parts of it and other people can see your internet address. Haul stops sharing when the download is complete.</p>
     <div class="row"><button id="torrents">Turn on torrents</button></div>
   </div>
-  <div class="set"><h3>Network and engine</h3>
-    <label><span>Proxy (optional)</span><input type="text" data-set="proxy" placeholder="socks5://127.0.0.1:1080"></label>
+  <div class="set"><h3>Haul</h3>
     <label><span>Appearance</span><select data-set="theme"><option value="">Same as the computer</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <p id="engine"></p>
     <label class="check"><input type="checkbox" data-set="auto_update"><span>Update the engine every day. Sites change often, so this keeps downloads working.</span></label>
@@ -290,15 +302,51 @@ async function look(playlist) {
 const defaults = () => { const s = S?.settings || {}; return { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor, from: '', to: '', at: '' } }
 const press = (label, sub, on, f) => el('button', { type: 'button', 'aria-pressed': String(on), onclick: f }, label, sub ? el('small', {}, sub) : null)
 
+const native = window.webkit?.messageHandlers?.haul
+const NAMES = { 'instagram.com': 'Instagram', 'facebook.com': 'Facebook', 'tiktok.com': 'TikTok', 'x.com': 'X', 'twitter.com': 'X', 'reddit.com': 'Reddit' }
+const siteOf = url => { try { const h = new URL(url).hostname.split('.').slice(-2).join('.'); return h === 'twitter.com' ? 'x.com' : h } catch { return '' } }
+function signIn(site) {
+  if (S.settings.vpn_only && !S.protected) return toast('Connect your VPN first, then sign in.')
+  native.postMessage({ action: 'signin', site })
+}
+window.haulSignedIn = async () => { await refresh(); if (found?.error) look(); else toast('Sign-in saved') }
+// A video picked in Haul's browser window.
+window.haulGrab = g => {
+  if (g.page) return take(g.url)
+  openAdd(); $('links').value = g.ref; grow()
+  choice = defaults()
+  found = { url: g.ref, kind: 'video', title: g.title || 'Video', by: new URL(g.url).hostname, grab: { url: g.url, ref: g.ref, agent: g.agent } }
+  $('panel').hidden = false; draw()
+}
+let netTold = null
+function tellNet() {  // the browser window must not load anything while the VPN is off
+  const ok = !S.settings.vpn_only || S.protected
+  if (native && ok !== netTold) { netTold = ok; native.postMessage({ action: 'net', ok }) }
+}
+const needsSign = f => ['login', 'cookies'].includes(f.error.code)
+function signText(f) {
+  if (!needsSign(f)) return ''
+  const site = siteOf(f.url), name = NAMES[site] || site
+  const known = S.signed.includes(site) || S.settings.browser
+  return el('p', {}, known ? `${name} refused this even with your sign-in. The post may be private, or ${name} may want a break. Open it in your browser to check, or sign in again.`
+    : native ? `Sign in to ${name} once in Haul, then it works. Haul never sees or saves your password.`
+      : `Sign in to ${name} in Firefox, then choose Firefox in Settings under Sign-in.`)
+}
+function signHelp(f) {
+  if (!needsSign(f)) return []
+  const site = siteOf(f.url)
+  return [native && site ? el('button', { class: 'main', onclick: () => signIn(site) }, `Sign in to ${NAMES[site] || site}`) : null, el('button', { onclick: () => { $('add').close(); $('settings').showModal() } }, 'Open settings')]
+}
+
 function draw() {
   const p = $('panel'), f = found
   if (!f) { p.hidden = true; return }
   const more = p.querySelector('details')?.open
   if (f.error) {
-    return p.replaceChildren(el('p', { class: 'note' }, f.error.message),
+    return p.replaceChildren(el('p', { class: 'note' }, f.error.message), signText(f),
       f.error.detail ? el('details', {}, el('summary', {}, 'Details'), el('p', { class: 'muted', style: 'overflow-wrap:anywhere' }, f.error.detail)) : null || '',
       el('div', { class: 'foot' }, el('button', { onclick: () => look() }, 'Try again'),
-        ['login', 'cookies'].includes(f.error.code) ? el('button', { onclick: () => { $('add').close(); $('settings').showModal() } }, 'Open settings') : null))
+...signHelp(f)))
   }
   const c = choice, video = f.batch || f.kind === 'video', kids = []
   const set = (k, v) => () => { c[k] = v; draw() }
@@ -306,7 +354,7 @@ function draw() {
   if (f.batch) text.push(el('h2', {}, `${f.batch.length} links`), el('p', { class: 'muted' }, 'Each one becomes its own download, in the quality you choose here.'))
   else {
     text.push(el('h2', {}, f.title))
-    const bits = [f.by, f.duration ? clock(f.duration) : '', f.entries ? `${f.entries.length} videos` : '', f.kind === 'file' ? size(f.size) || 'Unknown size' : '', f.live ? 'Live now' : ''].filter(Boolean)
+    const bits = [f.kind === 'profile' ? '' : f.by, f.duration ? clock(f.duration) : '', f.entries ? (f.kind === 'gallery' ? (f.entries.length === 1 ? '1 picture' : `${f.entries.length} pictures and videos`) : `${f.entries.length} videos`) : '', f.kind === 'file' ? size(f.size) || 'Unknown size' : '', f.live ? 'Live now' : ''].filter(Boolean)
     if (bits.length) text.push(el('p', { class: 'muted' }, bits.join(', ')))
     if (f.kind === 'file' && !f.split) text.push(el('p', { class: 'muted' }, 'This server allows one connection and no resuming.'))
     if (f.kind === 'torrent' && !S.engine.torrents) text.push(el('p', { class: 'note' }, 'Torrents are off. Turn them on in Settings first.'))
@@ -322,11 +370,19 @@ function draw() {
     box.append(q); text.push(box)
   }
   kids.push(el('div', { class: 'found' }, f.thumb ? el('img', { src: '/thumb/' + f.thumb, alt: '' }) : null, el('div', {}, text)))
+  if (f.kind === 'profile') {
+    c.want ??= 'all'; c.newest ??= 100
+    const row = (label, k, list) => el('div', { style: 'margin-top:16px' }, el('span', { class: 'muted' }, label), el('div', { class: 'pick', style: 'margin-top:5px' }, list.map(([v, t]) => press(t, '', c[k] === v, set(k, v)))))
+    kids.push(row('What', 'want', [['all', 'Photos and videos'], ['photos', 'Only photos'], ['videos', 'Only videos']]), row('How many posts', 'newest', [[25, 'Newest 25'], [100, 'Newest 100'], [500, 'Newest 500'], [0, 'All']]),
+      el('p', { class: 'muted', style: 'margin:14px 0 0' }, 'Haul goes slowly so it does not overload the site, so a large profile can take hours. Sites may still restrict an account that downloads a lot. Files you already have are skipped, so you can run it again later for new posts.'))
+    const name = NAMES[siteOf(f.url)]
+    if (native && name && !S.signed.includes(siteOf(f.url)) && !S.settings.browser) kids.push(el('p', { class: 'note', style: 'margin-top:12px' }, `${name} shows profiles only to signed-in people.`), el('div', { class: 'foot', style: 'margin-top:8px' }, el('button', { onclick: () => signIn(siteOf(f.url)) }, `Sign in to ${name}`)))
+  }
   if (f.entries) {
     const count = () => { go.textContent = label(); go.disabled = !f.on.size; all.checked = f.on.size === f.entries.length }
     const all = el('input', { type: 'checkbox', checked: f.on.size === f.entries.length, onchange: e => { f.on = new Set(e.target.checked ? f.entries.map((_, i) => i) : []); list.querySelectorAll('input').forEach(x => x.checked = e.target.checked); count() } })
     const list = el('div', { class: 'entries' }, f.entries.map((e, i) => el('label', {}, el('input', { type: 'checkbox', checked: f.on.has(i), onchange: x => { x.target.checked ? f.on.add(i) : f.on.delete(i); count() } }), el('span', {}, e.title), el('span', { class: 'muted' }, clock(e.duration)))))
-    kids.push(el('label', { class: 'check', style: 'margin-top:16px;padding-left:12px' }, all, el('span', {}, 'All videos')), list)
+    kids.push(el('label', { class: 'check', style: 'margin-top:16px;padding-left:12px' }, all, el('span', {}, f.kind === 'gallery' ? 'Everything' : 'All videos')), list)
   }
   const field = (k, ph, type = 'text') => el('input', { type, value: c[k] || '', placeholder: ph, oninput: e => c[k] = e.target.value })
   const grid = el('div', { class: 'grid' })
@@ -349,9 +405,13 @@ async function download() {
   const f = found, c = choice, opts = { mode: c.mode, res: c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }
   const a = seconds(c.from || ''), b = seconds(c.to || '')
   if (a || b) opts.clip = [a, b]
+  if (f.kind === 'profile') { opts.want = c.want; opts.newest = c.newest }
+  if (f.kind === 'gallery') opts.picks = [...f.on].map(i => i + 1)
   if (c.at) opts.start_at = new Date(c.at) / 1000
   const items = f.batch ? f.batch.map(url => ({ url, kind: url.startsWith('magnet') ? 'torrent' : 'video' })) :
+    f.kind === 'gallery' ? [{ url: f.url, title: f.title, by: f.by, thumb: f.thumb, kind: 'gallery' }] :
     f.entries ? f.entries.filter((_, i) => f.on.has(i)).map(e => ({ ...e, by: f.by })) :
+      f.grab ? [{ ...f.grab, title: f.title, kind: 'video' }] :
       [{ url: f.url, title: f.title, by: f.by, thumb: f.thumb, duration: f.duration, kind: f.kind, size: f.kind === 'file' ? f.size : null }]
   const r = await api('add', { items, opts })
   if (f.batch || f.kind === 'video') api('settings', { mode: c.mode, res: f.qualities?.[0]?.res === c.res && c.res < S.settings.res ? S.settings.res : c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }).catch(() => {})
@@ -362,14 +422,15 @@ async function download() {
 
 /* list */
 const PATHS = {
-  add: 'M12 5v14M5 12h14', start: 'M7 5l12 7-12 7z', pause: 'M8 5v14M16 5v14', remove: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', open: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', folder: 'M3 6h6l2 3h10v11H3z',
+  add: 'M12 5v14M5 12h14', browse: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', start: 'M7 5l12 7-12 7z', pause: 'M8 5v14M16 5v14', remove: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', open: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', folder: 'M3 6h6l2 3h10v11H3z',
   startall: 'M4 5l8 7-8 7zM13 5l8 7-8 7z', pauseall: 'M5 5v14M10 5v14M17 9v6M21 9v6', clear: 'M4 12l5 5L20 6', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6',
+  shield: 'M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z',
   all: 'M4 6h16M4 12h16M4 18h16', active: 'M12 4v11M7 10l5 5 5-5M5 20h14', done: 'M4 12l5 5L20 6', failed: 'M12 5v9M12 18.5v.5', Video: 'M3 6h12v12H3zM15 11l6-4v10l-6-4', Music: 'M9 18V5l10-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM19 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z',
   Pictures: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4', Documents: 'M6 3h8l4 4v14H6zM9 12h6M9 16h6', Archives: 'M4 4h16v5H4zM5 9v11h14V9M10 13h4', Programs: 'M4 5h16v14H4zM4 9h16', Torrents: 'M6 6v6a6 6 0 0 0 12 0V6M4 6h4M16 6h4', Other: 'M6 3h8l4 4v14H6z' }
 function icon(n) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', PATHS[n]); s.append(p); return s }
 document.querySelectorAll('#tools .t').forEach(b => b.prepend(icon(b.id.slice(2))))
 const EXT = { Music: 'mp3 m4a flac wav ogg opus aac', Video: 'mp4 mkv webm mov avi m4v ts', Pictures: 'jpg jpeg png gif webp heic svg', Archives: 'zip rar 7z tar gz xz bz2 zst', Documents: 'pdf doc docx xls xlsx ppt pptx txt csv epub odt', Programs: 'exe msi dmg pkg deb rpm appimage iso' }
-const typeOf = j => { if (j.kind === 'torrent') return 'Torrents'; if (j.kind !== 'file') return j.opts.mode === 'audio' ? 'Music' : 'Video'; const x = j.title.split('.').pop().toLowerCase(); return Object.keys(EXT).find(k => EXT[k].split(' ').includes(x)) || 'Other' }
+const typeOf = j => { if (j.kind === 'torrent') return 'Torrents'; if (['gallery', 'profile'].includes(j.kind)) return 'Pictures'; if (j.kind !== 'file') return j.opts.mode === 'audio' ? 'Music' : 'Video'; const x = j.title.split('.').pop().toLowerCase(); return Object.keys(EXT).find(k => EXT[k].split(' ').includes(x)) || 'Other' }
 const VIEWS = { all: ['All downloads', () => true], active: ['In progress', j => !['done', 'error'].includes(j.status)], done: ['Finished', j => j.status === 'done'], failed: ['Failed', j => j.status === 'error'] }
 const inView = k => VIEWS[k] ? VIEWS[k][1] : j => typeOf(j) === k
 const COLS = [['title', 'Name', ''], ['total', 'Size', 'c-size'], ['pct', 'Progress', 'c-prog'], ['speed', 'Speed', 'c-speed'], ['eta', 'Time left', 'c-left'], ['added', 'Added', 'c-date']]
@@ -384,10 +445,13 @@ const CAN = { start: j => ['paused', 'error', 'waiting', 'queued'].includes(j.st
 
 function amount(j) { return j.total ? `${size(j.done)} of ${size(j.total)}` : j.done ? size(j.done) : '' }
 function word(j) {
+  if (j.kind === 'profile' && j.status === 'running') return j.count || j.known ? `${j.count || 0} saved` + (j.known ? `, ${j.known} already there` : '') : 'Reading the profile'
+  if (j.kind === 'profile' && j.status === 'done') return j.count ? `Finished, ${j.count} new` : 'Finished, nothing new'
   if (j.status === 'running') return j.done || j.speed ? '' : j.kind === 'torrent' ? 'Looking for people who have this file' : 'Getting ready'
   if (j.status === 'processing') return j.stage
+  if (j.status === 'queued' && S.settings.vpn_only && !S.protected) return 'Waits for your VPN'
   if (j.status === 'queued') return j.start_at > S.now ? `Starts ${when(j.start_at)}` : !S.hours && S.settings.window_on ? `Waits until ${S.settings.window_from}` : 'Waiting for its turn'
-  if (j.status === 'waiting') return `Tries again in ${Math.max(1, Math.round(j.retry_at - S.now))} s`
+  if (j.status === 'waiting') return `Tries again in ${Math.max(1, Math.round(j.retry_at - S.now)) > 90 ? Math.round((j.retry_at - S.now) / 60) + ' min' : Math.max(1, Math.round(j.retry_at - S.now)) + ' s'}`
   return { done: 'Finished', paused: 'Paused', error: 'Failed' }[j.status]
 }
 function bar(hold, j) {
@@ -425,7 +489,7 @@ function paintRow(r, j) {
   setText(r.size, size(j.total) || (j.done ? size(j.done) : ''))
   const w = word(j), withBar = j.status === 'running' && !w || j.status === 'processing' || (j.status === 'paused' && j.done)
   r.prog.hidden = !withBar; r.word.hidden = withBar; setText(r.word, w); r.word.title = j.error?.message || ''
-  if (withBar) { bar(r.hold, j); setText(r.num, j.status === 'processing' ? '' : j.total ? Math.floor(pctOf(j)) + '%' : '') ; r.num.hidden = j.status === 'processing' }
+  if (withBar) { bar(r.hold, j); setText(r.num, j.status === 'processing' ? '' : j.total ? Math.floor(pctOf(j)) + '%' : j.kind === 'gallery' && j.frag ? j.frag.join('/') : '') ; r.num.hidden = j.status === 'processing' }
   setText(r.speed, j.speed ? size(j.speed) + '/s' : ''); setText(r.left, left(j.eta).replace(' left', '')); setText(r.date, when(j.added))
 }
 
@@ -439,11 +503,11 @@ function actions(j) {
     j.status !== 'done' && ['Limit this one', () => { const v = ask('Most MB per second for this download (0 for no limit)', (j.limit || 0) / 1e6); if (v !== null) job(j.id, 'limit', Math.round(parseFloat(v.replace(',', '.')) * 1e6) || 0)() }],
     j.status !== 'done' && j.kind === 'file' && ['Change link', () => { const v = ask('If the old link expired, paste the new one. The download carries on where it stopped.', j.url); if (v) job(j.id, 'link', v)() }],
     ['Copy link', () => copy(j.url)],
-    CAN.open(j) && j.kind !== 'torrent' && ['Checksum', act(async () => { const h = await api('job', { id: j.id, action: 'hash' }); note.set(j.id, `SHA-256  ${h.sha256}\nMD5      ${h.md5}`); sel.clear(); sel.add(j.id); paint() })],
-    CAN.open(j) && ['Download again', job(j.id, 'again')],
+    CAN.open(j) && !['torrent', 'gallery', 'profile'].includes(j.kind) && ['Checksum', act(async () => { const h = await api('job', { id: j.id, action: 'hash' }); note.set(j.id, `SHA-256  ${h.sha256}\nMD5      ${h.md5}`); sel.clear(); sel.add(j.id); paint() })],
+    CAN.open(j) && [j.kind === 'profile' ? 'Get new posts' : 'Download again', job(j.id, 'again')],
     ['error', 'waiting'].includes(j.status) && ['Technical details', act(async () => { const l = await api('job', { id: j.id, action: 'log' }); note.set(j.id, [j.error?.detail, l.log].filter(Boolean).join('\n\n') || 'Nothing was recorded.'); paint() })],
     ['Remove from list', job(j.id, 'remove')],
-    CAN.open(j) && j.kind !== 'torrent' && ['Delete file', () => confirm(`Delete “${j.title}” from your computer?`) && job(j.id, 'delete')()]].filter(Boolean)
+    CAN.open(j) && !['torrent', 'gallery', 'profile'].includes(j.kind) && ['Delete file', () => confirm(`Delete “${j.title}” from your computer?`) && job(j.id, 'delete')()]].filter(Boolean)
 }
 function menu(x, y) {
   const p = picked(), m = $('menu')
@@ -494,22 +558,26 @@ function paint() {
   if ($('side').dataset.key !== sk) {
     $('side').dataset.key = sk
     const b = (k, t) => el('button', { 'aria-current': String(view === k), onclick: () => { view = k; sel.clear(); $('scroll').scrollTop = 0; paint() } }, icon(k), el('span', {}, t), el('b', {}, String(n(k) || '')))
-    $('side').replaceChildren(...Object.entries(VIEWS).map(([k, [t]]) => b(k, t)), el('hr'), ...types.map(k => b(k, k)), el('div', { class: 'rate', id: 'rate' }))
+    $('side').replaceChildren(...Object.entries(VIEWS).map(([k, [t]]) => b(k, t)), el('hr'), ...types.map(k => b(k, k)), el('button', { id: 'shield', onclick: () => { $('settings').showModal(); $('privacy').scrollIntoView() } }, icon('shield'), el('span', { id: 'shieldText' })), el('div', { class: 'rate', id: 'rate' }))
   }
+  $('shield').className = S.protected ? 'ok' : S.settings.vpn_only ? 'stop' : ''
+  setText($('shieldText'), S.vpn ? 'VPN is on' : S.settings.proxy ? 'Proxy is on' : S.settings.vpn_only ? 'VPN is off, downloads wait' : 'No VPN')
+  setText($('signed'), S.signed.length ? 'Signed in: ' + S.signed.map(x => NAMES[x] || x).join(', ') : 'Not signed in anywhere.')
+  $('signout').hidden = !S.signed.length
   $('rate').replaceChildren(el('b', {}, run.length ? size(sum) + '/s' : 'Idle'), S.free ? `${size(S.free)} free on disk` : '')
   // empty view
   $('table').hidden = !shown.length; $('empty').hidden = shown.length > 0
   const ek = S.jobs.length ? view : 'none'
   if (!shown.length && $('empty').dataset.key !== ek) {
     $('empty').dataset.key = ek
-    $('empty').replaceChildren(...(ek === 'none' ? [el('h2', {}, 'Nothing downloading yet'), el('p', {}, 'Copy the link of a video, song, playlist or file and press Ctrl+V or ⌘V here. YouTube, Instagram, TikTok, Facebook and well over a thousand other sites are supported.'), el('p', {}, 'Save only what is yours or what you have permission to keep.'), el('button', { class: 'main', onclick: openAdd }, 'Add link')] : [el('h2', {}, 'Nothing here'), el('p', {}, 'No download in your list belongs to this category.')]))
+    $('empty').replaceChildren(...(ek === 'none' ? [el('h2', {}, 'Nothing downloading yet'), el('p', {}, 'Copy the link of a video, photo, profile, playlist or file and press Ctrl+V or ⌘V here. YouTube, Instagram, TikTok, Facebook and well over a thousand other sites are supported.'), el('p', {}, 'Save only what is yours or what you have permission to keep.'), el('button', { class: 'main', onclick: openAdd }, 'Add link')] : [el('h2', {}, 'Nothing here'), el('p', {}, 'No download in your list belongs to this category.')]))
   }
   // toolbar
   const p = picked()
   $('t-start').disabled = !p.some(CAN.start); $('t-pause').disabled = !p.some(CAN.pause); $('t-remove').disabled = !p.length
   $('t-open').disabled = $('t-folder').disabled = !(p.length === 1 && CAN.open(p[0]))
   $('t-startall').disabled = !S.jobs.some(j => ['paused', 'error'].includes(j.status)); $('t-pauseall').disabled = !S.jobs.some(CAN.pause); $('t-clear').disabled = !S.jobs.some(CAN.open)
-  paintInfo()
+  paintInfo(); tellNet()
   const all = run.reduce((a, j) => a + (j.total || 0), 0)
   document.title = run.length && all ? `${Math.floor(run.reduce((a, j) => a + (j.done || 0), 0) / all * 100)}% Haul` : 'Haul'
   const e = S.engine
@@ -562,6 +630,12 @@ function boot() {
     if (i.dataset.set === 'notify' && i.checked && await Notification.requestPermission() !== 'granted') { i.checked = false; return toast('The browser blocks notifications for Haul.') }
     await change({ [i.dataset.set]: i.type === 'checkbox' ? i.checked : i.value }); fill()
   }))
+  if (native) {
+    $('t-browse').hidden = $('signRow').hidden = false
+    $('t-browse').onclick = () => S.settings.vpn_only && !S.protected ? toast('Connect your VPN first.') : native.postMessage({ action: 'browse' })
+    $('signRow').append(...['instagram.com', 'facebook.com', 'tiktok.com', 'x.com'].map(s => el('button', { onclick: () => signIn(s) }, NAMES[s])),
+      el('button', { onclick: () => { const v = prompt('Address of the site, such as reddit.com', ''); const m = v?.trim().replace(/^https?:\/\//i, '').split('/')[0]; if (m && /^[\w-]+(\.[\w-]+)+$/.test(m)) signIn(m); else if (v) toast('That is not a website address.') } }, 'Other site'))
+  }
   $('mark').href = `javascript:void window.open('${location.origin}/?add='+encodeURIComponent(location.href),'haul','width=960,height=720')`
   const add = new URLSearchParams(location.search).get('add')
   if (add) { history.replaceState(0, '', '/'); $('links').value = linksIn(add)[0] || ''; grow(); openAdd() }  // a website could open this too, so it waits for your click
@@ -572,6 +646,15 @@ $('t-settings').onclick = () => $('settings').showModal()
 $('closeSettings').onclick = () => $('settings').close()
 $('settings').onclick = e => { if (e.target === $('settings')) $('settings').close() }
 $('pick').onclick = act(async () => { const r = await api('pick-folder', {}); if (r.folder) change({ folder: r.folder }) })
+$('signout').onclick = () => { if (confirm('Sign out of all sites in Haul?')) native ? native.postMessage({ action: 'signout' }) : 0 }
+$('whoami').onclick = act(async () => {
+  const b = $('whoami'), out = $('seen'); b.disabled = true; out.hidden = false; out.textContent = 'Asking a neutral site (Cloudflare).'
+  try {
+    const r = await api('whoami', {})
+    const land = r.country ? new Intl.DisplayNames(['en'], { type: 'region' }).of(r.country) : 'an unknown country'
+    out.textContent = r.error ? r.error.message : `Websites see the address ${r.ip} in ${land}. ` + (S.protected ? 'If that is your own address, your VPN is not working.' : 'This is your normal connection: no VPN is on.')
+  } catch (e) { out.textContent = e.message } finally { b.disabled = false }
+})
 $('update').onclick = act(async () => { await api('update', {}); refresh() })
 $('torrents').onclick = act(async () => { await api('torrents', {}); refresh() })
 $('quit').onclick = act(async () => { const busy = S.jobs.some(j => ['running', 'processing'].includes(j.status)); if (busy && !confirm('Quit now? Running downloads carry on the next time you start Haul.')) return; await api('quit', {}); clearInterval(timer); document.body.replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/3' }, el('h2', {}, 'Haul is closed'), el('p', {}, 'You can close this window.'))) })

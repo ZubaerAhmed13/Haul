@@ -1,12 +1,18 @@
 """Test server: per-connection throttle, ranges, flaky, no-range, hls, limits"""
-import os,re,time,threading,sys
+import json,os,re,time,threading,sys
 from http.server import *
-ROOT=sys.argv[1]; lock=threading.Lock(); live={}; count={}
+ROOT=sys.argv[1]; lock=threading.Lock(); live={}; count={}; clients=set()
 class H(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def log_message(s,*a):pass
     def do_GET(s):
         p=s.path.split('?')[0]; mode,_,name=p[1:].partition('/')
+        if mode=='_clients':
+            with lock: b=json.dumps(sorted(clients)).encode(); clients.clear()
+            s.send_response(200);s.send_header('Content-Length',str(len(b)));s.end_headers();return s.wfile.write(b)
+        with lock: clients.add((s.client_address[0],mode))
+        if mode=='signin' and 'sessionid=abc' not in (s.headers.get('Cookie') or ''): s.send_error(403);return
+        if mode=='origin' and '/fast/player.html' not in (s.headers.get('Referer') or ''): s.send_error(403);return
         f=os.path.join(ROOT,name)
         if mode=='nope':pass
         if mode=='page':

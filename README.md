@@ -6,6 +6,10 @@ A video and file downloader for Mac and Windows. Paste a link, choose the qualit
 
 - Over a thousand websites through [yt-dlp](https://github.com/yt-dlp/yt-dlp), which Haul keeps up to date by itself
 - Up to 32 connections per download, pause and resume, also after a crash
+- Photos, albums and whole profiles from Instagram and similar sites, through [gallery-dl](https://github.com/mikf/gallery-dl). Run a profile again to get only what is new
+- Finds videos inside embedded players. On the Mac, **Browse** opens a window that spots the video while you watch it
+- Sign in to a site in Haul's own window (Mac) or use the sign-in from your browser
+- **Only through my VPN:** downloads are tied to the VPN connection and stop when it drops
 - Playlists, MP3, subtitles, clips, speed limits, download hours, sorting into folders
 - Torrents, switched off until you turn them on
 
@@ -17,6 +21,9 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 |---|---|
 | `app/app.py` | Queue, settings and a small server that only your own computer can reach |
 | `app/worker.py` | One process per download: yt-dlp plus Haul's own multi-connection transfer |
+| `app/pictures.py` | Photos, profiles, and media hidden in web pages |
+| `app/net.py` | Recognises whether traffic goes through a VPN |
+| `app/grab.js` | Watches which videos a page loads, for the browser window |
 | `app/ui.html` | The interface |
 | `mac/`, `windows/` | Mac app and Windows installer |
 | `tests/` | Runs the finished app against a local test server |
@@ -27,4 +34,4 @@ Run it from the source: `pip install -r app/requirements.txt`, then `python app/
 
 ## Built with
 
-yt-dlp, FFmpeg, Deno, curl_cffi and Python, plus libtorrent if you turn torrents on. Each has its own licence. The fonts are Instrument Sans and Bricolage Grotesque (SIL Open Font License, see `app/fonts`).
+yt-dlp, gallery-dl (GPL 2.0), FFmpeg, Deno, curl_cffi and Python, plus libtorrent if you turn torrents on. Each has its own licence. The fonts are Instrument Sans and Bricolage Grotesque (SIL Open Font License, see `app/fonts`).

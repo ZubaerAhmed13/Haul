@@ -22,6 +22,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import net  # noqa: E402
+
 IS_WIN = os.name == 'nt'
 IS_MAC = sys.platform == 'darwin'
 NO_WINDOW = 0x08000000 if IS_WIN else 0
@@ -46,8 +49,10 @@ DEFAULTS = {
     'folder': str(Path.home() / 'Downloads' / 'Haul'), 'parallel': 3, 'connections': 16, 'limit': 0,
     'sort': '', 'browser': '', 'proxy': '', 'tags': True, 'auto_update': True,
     'window_on': False, 'window_from': '23:00', 'window_to': '07:00', 'clipboard': False, 'notify': False,
+    'vpn_only': False, 'forget': False,
     'theme': '', 'mode': 'video', 'res': 1080, 'audio': 'mp3', 'container': 'mp4', 'subs': '', 'sponsor': False,
 }
+SESSION_COOKIES = {'sessionid', 'c_user', 'auth_token', 'reddit_session', 'LOGIN_INFO', '_pinterest_sess', 'dailymotion_auth'}
 BROWSERS = {'', 'firefox', 'chrome', 'edge', 'brave', 'safari', 'opera', 'vivaldi', 'chromium'}
 ACTIVE = ('running', 'processing')
 
@@ -235,6 +240,61 @@ class Haul:
         self.engine = {'busy': '', 'message': '', 'checked': read_json(DATA / 'engine.json', {}).get('checked', 0)}
         self.awake = None
         self.quit = threading.Event()
+        self.bound = {}
+        self.vpn = net.vpn_ip()
+        if self.settings['forget']:
+            self.forget()
+
+    # privacy
+    def protected(self):
+        return bool(self.vpn or self.settings['proxy'])
+
+    def allowed(self):
+        return not self.settings['vpn_only'] or self.protected()
+
+    def bind(self):
+        return self.vpn if self.settings['vpn_only'] else None
+
+    def watch_vpn(self):
+        while not self.quit.is_set():
+            try:
+                self.vpn = net.vpn_ip()
+                if self.settings['vpn_only']:
+                    with self.lock:
+                        # Stop everything that is not tied to the VPN connection we have right now.
+                        wrong = [j for j in self.jobs if j['id'] in self.procs and
+                                 (not self.protected() or self.bound.get(j['id']) != self.vpn)]
+                    for j in wrong:
+                        self.halt(j, 'queued')
+            except Exception as e:
+                print('VPN check:', repr(e), file=sys.stderr)
+            time.sleep(0.7)
+
+    def whoami(self):
+        return self.ask({'task': 'whoami', 'url': '', 'opts': {}}, 40)
+
+    def signed_in(self):
+        """Sites with a sign-in made in Haul's own window."""
+        sites = set()
+        try:
+            for line in (DATA / 'cookies.txt').read_text(encoding='utf-8').splitlines():
+                part = line.removeprefix('#HttpOnly_').split('\t')
+                if len(part) == 7 and part[5] in SESSION_COOKIES:
+                    sites.add('.'.join(part[0].strip('.').split('.')[-2:]))
+        except OSError:
+            pass
+        return sorted(sites)
+
+    def forget(self):
+        """Private mode: leave no list of finished downloads behind. The files stay."""
+        with self.lock:
+            self.jobs = [j for j in self.jobs if j['status'] != 'done']
+            keep = {j.get('thumb') for j in self.jobs} | {f"{j['id']}.log" for j in self.jobs}
+            self.save()
+        for folder in ('thumbs', 'logs', 'torrents'):
+            for f in (DATA / folder).iterdir():
+                if f.name not in keep and not any(j.get('torrent') == str(f) for j in self.jobs):
+                    f.unlink(missing_ok=True)
 
     # storage
     def save(self):
@@ -254,7 +314,8 @@ class Haul:
     def spec(self, j, **more):
         return {'task': 'download', 'url': j['url'], 'item': j.get('item'), 'opts': j['opts'],
                 'torrent': j.get('torrent'), 'settings': {**self.settings, 'folder': j['folder']}, 'data': str(DATA),
-                'tmp': str(self.tmp(j)), 'ffmpeg': self.ffmpeg, **more}
+                'tmp': str(self.tmp(j)), 'ffmpeg': self.ffmpeg,
+                'kind': j['kind'], **more}
 
     # adding
     @staticmethod
@@ -272,22 +333,31 @@ class Haul:
         if url.lower().startswith('magnet:'):
             name = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('dn', ['Torrent'])[0]
             return {'kind': 'torrent', 'title': name}
-        spec = {'task': 'probe', 'url': url, 'playlist': bool(playlist), 'settings': self.settings,
-                'data': str(DATA), 'ffmpeg': self.ffmpeg, 'opts': {}}
-        with open(DATA / 'logs' / 'probe.log', 'w', encoding='utf-8') as log:
-            p = spawn_worker(spec, log)
-            timer = threading.Timer(120, kill_tree, [p])
-            timer.start()
-            try:
-                for line in p.stdout:
-                    msg = json.loads(line)
-                    if msg.pop('ev') == 'error':
-                        return {'error': msg}
-                    msg['seen'] = any(j['url'] == url and j['status'] == 'done' for j in self.jobs)
-                    return msg
-            finally:
-                timer.cancel()
-                kill_tree(p)
+        msg = self.ask({'task': 'probe', 'url': url, 'playlist': bool(playlist), 'opts': {}}, 120)
+        if 'error' not in msg:
+            msg['seen'] = any(j['url'] == url and j['status'] == 'done' for j in self.jobs)
+        return msg
+
+    def ask(self, question, limit):
+        """One short question for a worker, over the same connection as downloads."""
+        if not self.allowed():
+            raise UserError('Your VPN is off, so Haul did not contact the site. Connect your VPN, then try again.')
+        spec = {**question, 'settings': self.settings, 'data': str(DATA), 'ffmpeg': self.ffmpeg, 'bind': self.bind()}
+        path = DATA / 'logs' / f'ask-{uuid.uuid4().hex[:8]}.log'
+        try:
+            with open(path, 'w', encoding='utf-8') as log:
+                p = spawn_worker(spec, log)
+                timer = threading.Timer(limit, kill_tree, [p])
+                timer.start()
+                try:
+                    for line in p.stdout:
+                        msg = json.loads(line)
+                        return {'error': msg} if msg.pop('ev') == 'error' else msg
+                finally:
+                    timer.cancel()
+                    kill_tree(p)
+        finally:
+            path.unlink(missing_ok=True)
         raise UserError('The site took too long to answer. Try again.')
 
     def add(self, items, opts):
@@ -302,6 +372,12 @@ class Haul:
             if b and b <= a:
                 raise UserError('The end of the clip must come after its start.')
             clean['clip'] = [a, b]
+        if opts.get('want') in ('all', 'photos', 'videos'):
+            clean['want'] = opts['want']
+        if opts.get('newest'):
+            clean['newest'] = min(100_000, max(1, int(opts['newest'])))
+        if opts.get('picks'):
+            clean['picks'] = [int(x) for x in opts['picks']][:300]
         made = []
         for it in items[:2000]:
             url = self.check_url(it['url'])
@@ -311,7 +387,7 @@ class Haul:
                 'title': str(it.get('title') or re.sub(r'^https?://(www\.)?', '', url))[:300],
                 'by': str(it.get('by') or '')[:200], 'thumb': it.get('thumb') or None,
                 'site': urllib.parse.urlsplit(url).hostname or 'Torrent', 'kind': it.get('kind') or 'video',
-                'duration': it.get('duration'), 'opts': dict(clean), 'folder': self.settings['folder'],
+                'duration': it.get('duration'), 'opts': {**clean, **self.origin(it)}, 'folder': self.settings['folder'],
                 'tmp': str(Path(self.settings['folder']) / '.haul-partial' / jid), 'status': 'queued',
                 'start_at': float(opts['start_at']) if opts.get('start_at') else None, 'added': time.time(),
                 'done': 0, 'total': it.get('size'), 'speed': 0, 'eta': None, 'live': 0, 'tries': 0,
@@ -322,6 +398,17 @@ class Haul:
             self.jobs = made + self.jobs
         self.save()
         return {'added': len(made)}
+
+    @staticmethod
+    def origin(it):
+        """What a video found inside a page needs to be loaded: the page it came from."""
+        out = {}
+        if it.get('ref'):
+            out['referer'] = Haul.check_url(it['ref'])
+            out['name'] = str(it.get('title') or '')[:200]
+        if it.get('agent') and re.fullmatch(r'[\x20-\x7e]{5,400}', str(it['agent'])):
+            out['agent'] = it['agent']
+        return out
 
     def add_torrent_file(self, raw, name):
         if not raw.startswith(b'd') or len(raw) > 20_000_000:
@@ -348,7 +435,9 @@ class Haul:
         log = open(DATA / 'logs' / f'{j["id"]}.log', 'w', encoding='utf-8')
         j.update(status='running', error=None, stage='', speed=0, eta=None, retry_at=None)
         rate = self.rates.get(j['id']) or j.get('limit') or self.settings['limit']
-        p = spawn_worker(self.spec(j, rate=rate), log)
+        bind = self.bind()
+        p = spawn_worker(self.spec(j, rate=rate, bind=bind), log)
+        self.bound[j['id']] = bind
         self.procs[j['id']] = p
         self.saved[p.pid] = threading.Event()
         self.started[j['id']] = time.time()
@@ -369,7 +458,7 @@ class Haul:
                     continue
                 ev = m.pop('ev')
                 if ev == 'progress':
-                    j.update(status='running', **{k: m.get(k) for k in ('done', 'total', 'speed', 'eta', 'live', 'segs', 'frag')})
+                    j.update(status='running', **{k: m.get(k) for k in ('done', 'total', 'speed', 'eta', 'live', 'segs', 'frag', 'count', 'known')})
                 elif ev == 'meta':
                     j.update({k: v for k, v in m.items() if v is not None})
                     self.dirty = True
@@ -377,7 +466,7 @@ class Haul:
                     j.update(status='processing', stage=m['text'], speed=0, eta=None)
                 elif ev == 'done':
                     j.update(status='done', finished=time.time(), path=m['path'], total=m['size'], done=m['size'],
-                             res=m.get('res'), codec=m.get('codec'), segs=None, stage='')
+                             res=m.get('res'), codec=m.get('codec'), count=m.get('count'), known=m.get('known'), segs=None, stage='')
                     ended = True
                 elif ev == 'error':
                     self.failed(j, m)
@@ -408,7 +497,10 @@ class Haul:
         j['tries'] = j.get('tries', 0) + 1
         j.update(status='error', error=err, speed=0, eta=None)
         if err.get('retry') and j['tries'] <= 4:
-            j.update(status='waiting', retry_at=time.time() + [5, 20, 60, 180][j['tries'] - 1])
+            pause = [5, 20, 60, 180][j['tries'] - 1]
+            if j['kind'] == 'profile' and err.get('code') == 'busy':
+                pause = 1800  # the site asked for a break, so give it a real one
+            j.update(status='waiting', retry_at=time.time() + pause)
 
     def halt(self, j, status):
         """Stop the worker. What was downloaded stays, so it can carry on later."""
@@ -447,14 +539,23 @@ class Haul:
                     j['status'] = 'queued'
                 if j['status'] in ACTIVE and not open_now and not j.get('force'):
                     stop.append(j)
-            if not self.engine['busy']:
+            if not self.engine['busy'] and self.allowed():
                 free = s['parallel'] - len(self.procs)
                 # Oldest first, unless you moved one to the front.
                 ready = [j for j in reversed(self.jobs) if j['status'] == 'queued' and j['id'] not in self.procs
                          and (j.get('start_at') or 0) <= now and (open_now or j.get('force'))]
                 ready.sort(key=lambda j: -(j.get('front') or 0))
-                for j in ready[:max(0, free)]:
+                # Profiles of one site never run side by side; that gets accounts blocked.
+                busy = {j['site'] for j in self.jobs if j['kind'] == 'profile' and j['id'] in self.procs}
+                for j in ready:
+                    if free <= 0:
+                        break
+                    if j['kind'] == 'profile':
+                        if j['site'] in busy:
+                            continue
+                        busy.add(j['site'])
                     self.start(j)
+                    free -= 1
         for j in stop:
             self.halt(j, 'queued')
         if now - last['rate'] > 1.5:
@@ -469,7 +570,7 @@ class Haul:
             self.quit.set()  # the Mac app has closed
         if not PARENT and now - self.last_seen > 240 and not pending and not self.engine['busy']:
             self.quit.set()
-        if s['auto_update'] and not self.procs and not self.engine['busy'] and now - self.engine['checked'] > 86400:
+        if s['auto_update'] and self.allowed() and not self.procs and not self.engine['busy'] and now - self.engine['checked'] > 86400:
             self.update_engine(quiet=True)
 
     def balance(self, now):
@@ -518,7 +619,7 @@ class Haul:
             j.update(status='queued', force=True, start_at=None, tries=0, error=None)
         elif action == 'front':
             j.update(front=time.time())
-        elif action == 'again' and j['status'] == 'done':
+        elif action == 'again' and j['status'] == 'done':  # for a profile: get what is new
             j.update(status='queued', done=0, tries=0, force=True, segs=None)
         elif action == 'link':
             url = self.check_url(value)
@@ -630,12 +731,12 @@ class Haul:
             if PACKAGED:
                 fresh = DATA / 'engine-new'
                 shutil.rmtree(fresh, ignore_errors=True)
-                r = self.installer('--target', str(fresh), '--only-binary', ':all:', 'yt-dlp[default]')
+                r = self.installer('--target', str(fresh), '--only-binary', ':all:', 'yt-dlp[default]', 'gallery-dl')
                 if not r.returncode and engine_version(fresh):
                     shutil.rmtree(DATA / 'engine', ignore_errors=True)
                     os.replace(fresh, DATA / 'engine')
             else:
-                r = self.installer('-U', 'yt-dlp[default]')
+                r = self.installer('-U', 'yt-dlp[default]', 'gallery-dl')
             if r.returncode:
                 print(r.stderr, file=sys.stderr)
                 return '' if quiet else 'The update failed. Check your internet connection.'
@@ -667,6 +768,7 @@ class Haul:
             free = None
         return {'jobs': jobs, 'settings': s, 'free': free, 'os': 'win' if IS_WIN else 'mac' if IS_MAC else 'linux',
                 'engine': {**self.engine, 'version': version(), 'torrents': self.torrents_on()},
+                'vpn': bool(self.vpn), 'protected': self.protected(), 'signed': self.signed_in(),
                 'packaged': PACKAGED, 'version': VERSION, 'ffmpeg': bool(self.ffmpeg), 'now': time.time(),
                 'hours': not s['window_on'] or in_window(time.strftime('%H:%M'), s['window_from'], s['window_to'])}
 
@@ -674,7 +776,7 @@ class Haul:
         self.quit.set()
         for p in list(self.procs.values()):
             kill_tree(p)
-        self.save()
+        self.forget() if self.settings['forget'] else self.save()
         if IS_MAC and self.awake:
             self.awake.kill()
 
@@ -765,6 +867,8 @@ class Handler(BaseHTTPRequestHandler):
                 out = h.settings
             elif path == '/api/pick-folder':
                 out = h.pick_folder()
+            elif path == '/api/whoami':
+                out = h.whoami()
             elif path == '/api/update':
                 out = h.update_engine()
             elif path == '/api/torrents':
@@ -857,6 +961,7 @@ def main():
     write_json(DATA / 'port.json', {'port': port, 'token': TOKEN})
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=haul.loop, daemon=True).start()
+    threading.Thread(target=haul.watch_vpn, daemon=True).start()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *a: haul.quit.set())
     print(f'Haul is running at http://127.0.0.1:{port}/', file=sys.stderr)

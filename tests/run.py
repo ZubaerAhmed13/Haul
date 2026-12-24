@@ -24,7 +24,7 @@ for d in (DATA, MEDIA):
 B = 'http://127.0.0.1:8099'
 (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False, 'connections': 16}))
 ENV = {**os.environ, 'HAUL_DATA': str(DATA), 'HAUL_NO_WINDOW': '1', 'HAUL_OWN_FFMPEG': '1', 'NO_PROXY': '127.0.0.1',
-       'no_proxy': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1'}
+       'no_proxy': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1', 'HAUL_TEST_TUNNEL': str(ROOT / 'tunnel')}
 if os.name != 'nt':
     ENV['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'  # like an app started from the Dock: no other FFmpeg around
 failed = []
@@ -70,7 +70,7 @@ def get(jid):
     return next(j for j in api('state')['jobs'] if j['id'] == jid)
 
 
-def wait(jid, states=('done', 'error'), limit=150):
+def wait(jid, states=('done', 'error'), limit=60):
     end = time.time() + limit
     while time.time() < end:
         j = get(jid)
@@ -109,6 +109,14 @@ ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=12', '-f', 'lavfi', '-i'
        '-preset', 'ultrafast', '-b:v', '6M', '-c:a', 'aac', '-shortest', 'clip.mp4')
 ffmpeg('-i', 'clip.mp4', '-map', '0:v', '-map', '0:a', '-c', 'copy', '-f', 'dash', '-seg_duration', '4', 'dash.mpd')
 ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=640x360', '-frames:v', '1', 'poster.jpg')
+for n, color in enumerate(('red', 'green', 'blue')):
+    ffmpeg('-f', 'lavfi', '-i', f'color={color}:s=320x240', '-frames:v', '1', f'pic{n}.jpg')
+(MEDIA / 'album.html').write_text('<html><head><title>Album</title></head><body><p>Hello</p>' + ''.join(
+    f'<img src="{B}/fast/pic{n}.jpg">' for n in range(3)) + '</body></html>')
+# a page whose video is only named in the script of an embedded player, and only served to that player
+hidden = (B + '/origin/clip.mp4?token=1').replace('/', '\\/')
+(MEDIA / 'player.html').write_text('<html><body><script>var setup = {"file": "' + hidden + '"}</script></body></html>')
+(MEDIA / 'embed.html').write_text('<html><title>Embedded</title><img src="/fast/pic0.jpg"><iframe src="/fast/player.html"></iframe></html>')
 (MEDIA / 'en.srt').write_text('1\n00:00:01,000 --> 00:00:04,000\nHello\n')
 (MEDIA / 'rich.html').write_text('<html><title>Rich clip</title><video poster="/fast/poster.jpg"><source src="/slow/clip.mp4" '
                                  'type="video/mp4"><track kind="subtitles" srclang="en" src="/fast/en.srt"></video>')
@@ -179,6 +187,84 @@ try:
                           env=ENV, capture_output=True, text=True)
     check('YouTube helper (deno) starts', deno.returncode == 0, deno.stdout + deno.stderr)
 
+    # pictures
+    p = api('probe', {'url': B + '/fast/album.html'})
+    check('finds pictures when there is no video', p.get('kind') == 'gallery' and len(p.get('entries', [])) == 3 and p.get('thumb'), p)
+    r = api('add', {'items': [{'url': B + '/fast/album.html', 'kind': 'gallery', 'title': 'Album'}], 'opts': {'picks': [1, 3]}})
+    j = wait(api('state')['jobs'][0]['id'])
+    check('downloads the chosen pictures', j['status'] == 'done' and len(list(Path(j['path']).glob('*.jpg'))) == 2, j)
+    j = wait(add(B + '/fast/album.html'))
+    check('album without looking first', j['status'] == 'done' and len(list(Path(j['path']).iterdir())) == 3, j)
+
+    # videos hidden in pages
+    p = api('probe', {'url': B + '/fast/embed.html'})
+    found = p.get('entries') or [{}]
+    check('finds a video inside an embedded player', len(found) == 1 and '/origin/clip.mp4?token=1' in found[0].get('url', ''), p)
+    api('add', {'items': [{**found[0], 'kind': 'video'}], 'opts': {}})
+    j = wait(api('state')['jobs'][0]['id'])
+    check('downloads it as that player would', j['status'] == 'done' and Path(j['path']).name.startswith('Embedded'), j)
+    j = wait(add(B + '/fast/embed.html'))
+    check('the same without looking first', j['status'] == 'done', j.get('error'))
+
+    # files that already exist are never touched
+    video = wait(add(B + '/page/fast/clip.mp4'))
+    before = sha(video['path'])
+    sound = wait(add(B + '/page/fast/clip.mp4', mode='audio', audio='mp3'))
+    again = wait(add(B + '/page/fast/clip.mp4'))
+    check('existing files stay untouched', sound['status'] == again['status'] == 'done' and Path(video['path']).exists()
+          and sha(video['path']) == before and len({video['path'], sound['path'], again['path']}) == 3, (video, sound, again))
+
+    # sign-in made in Haul's window
+    j = wait(add(B + '/signin/clip.mp4'))
+    check('refused without sign-in', j['status'] == 'error', j)
+    (DATA / 'cookies.txt').write_text('# Netscape HTTP Cookie File\n#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t0\tsessionid\tabc\n')
+    api('job', {'id': j['id'], 'action': 'resume'})
+    j = wait(j['id'])
+    check('works after signing in', j['status'] == 'done' and api('state')['signed'], j.get('error'))
+    check('sign-in file unchanged', 'sessionid' in (DATA / 'cookies.txt').read_text())
+
+    # VPN only: a pretend VPN with its own address, 127.0.0.2
+    clients = lambda: json.load(open_url(B + '/_clients/'))
+    outside = lambda seen: [c for c in seen if c[0] != '127.0.0.2']
+    tunnel = ROOT / 'tunnel'
+    api('settings', {'vpn_only': True})
+    clients()
+    i = add(B + '/fast/big.bin')
+    time.sleep(3)
+    check('waits while the VPN is off', get(i)['status'] == 'queued' and not clients())
+    check('does not even look at a link', 'VPN' in api('probe', {'url': B + '/fast/rich.html'}).get('error', '') and not clients())
+    tunnel.write_text('127.0.0.2')
+    check('starts when the VPN is on', intact(wait(i)))
+    api('probe', {'url': B + '/fast/rich.html'})
+    j = wait(add(B + '/fast/rich.html', subs='en'))
+    check('video through the VPN', j['status'] == 'done', j.get('error'))
+    j = wait(add(B + '/fast/dash.mpd'))
+    check('stream through the VPN', j['status'] == 'done', j.get('error'))
+    j = wait(add(B + '/page/fast/clip.mp4', clip=[3, 7]))
+    check('clip through the VPN', j['status'] == 'done' and 3.6 < streams(j['path'])[3] < 4.5, j)
+    j = wait(add(B + '/page/fast/clip.mp4', mode='audio', audio='mp3', clip=[3, 7]))
+    check('sound clip through the VPN', j['status'] == 'done' and 3.6 < streams(j['path'])[3] < 4.5, j)
+    j = wait(add(B + '/fast/album.html'))
+    check('pictures through the VPN', j['status'] == 'done', j.get('error'))
+    seen = clients()
+    check('no connection outside the VPN', seen and not outside(seen), seen)
+    i = add(B + '/slow/big.bin')
+    end = time.time() + 30
+    while get(i)['done'] < 5_000_000 and time.time() < end:
+        time.sleep(0.05)
+    tunnel.write_text('')
+    end = time.time() + 6
+    while get(i)['status'] == 'running' and time.time() < end:
+        time.sleep(0.05)
+    check('stops when the VPN drops', get(i)['status'] == 'queued', get(i))
+    seen = clients()
+    time.sleep(3)
+    check('nothing leaves while the VPN is off', not outside(seen) and not clients() and get(i)['status'] == 'queued', seen)
+    tunnel.write_text('127.0.0.2')
+    check('carries on when the VPN is back', intact(wait(i)) and not outside(clients()))
+    api('settings', {'vpn_only': False})
+    tunnel.write_text('')
+
     if PACKAGED:
         api('update', {})
         while api('state')['engine']['busy']:
@@ -186,10 +272,15 @@ try:
         e = api('state')['engine']
         check('engine update', re.search('newest|Updated', e['message']) and (DATA / 'engine' / 'yt_dlp').is_dir(), e)
         check('works after the update', intact(wait(add(B + '/fast/big.bin'))))
+        j = wait(add(B + '/fast/album.html'))
+        check('pictures after the update', j['status'] == 'done', j.get('error'))
+    api('settings', {'forget': True})
     subprocess.run([PY, '-s', APP, '--quit'], env=ENV, timeout=60)
     try:
         proc.wait(15)
         check('quits when asked', True)
+        left = json.loads((DATA / 'jobs.json').read_text())
+        check('private mode forgets finished downloads', not [j for j in left if j['status'] == 'done'] and not list((DATA / 'thumbs').iterdir()), left)
     except subprocess.TimeoutExpired:
         check('quits when asked', False)
 finally:

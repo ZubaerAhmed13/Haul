@@ -7,3 +7,11 @@
 **Mac:** open the file and drag Haul to Applications. The first time, macOS blocks it because it isn't registered with Apple: click Done, then open System Settings > Privacy & Security and click Open Anyway.
 
 **Windows:** open the file. If "Windows protected your PC" appears, click More info, then Run anyway.
+
+**New in 1.1**
+- Instagram photo posts and albums, not only videos
+- Whole profiles: all photos and videos, or the newest 25, 100 or 500
+- Sign in to Instagram and other sites in Haul's own window (Mac)
+- Browse (Mac): open any page, press play, and Haul finds the video
+- Only download through your VPN, and stop at once when it drops
+- Fixed: a download could reuse, or an MP3 could remove, an earlier file with the same name

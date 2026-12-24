@@ -26,8 +26,9 @@ Closing the window does not stop downloads. "Quit Haul" is in Settings.
 
 IF A SITE STOPS WORKING
 Settings, "Update now". Sites change often and the engine is fixed quickly.
-If a site only shows a video when you are signed in: sign in with Firefox,
-then choose Firefox in Haul's settings under Sign-in.
+If a site only answers when you are signed in: sign in with Firefox,
+then choose Firefox in Haul's settings under Sign-in. The Mac app from
+GitHub has its own sign-in window.
 
 
 REMOVE IT

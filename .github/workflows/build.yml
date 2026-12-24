@@ -24,7 +24,9 @@ jobs:
       - name: Build for Apple silicon
         run: mac/build.sh arm64
       - name: Test the app's engine
-        run: python3 tests/run.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --packaged
+        run: sudo ifconfig lo0 alias 127.0.0.2 && python3 tests/test_net.py && python3 tests/run.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --packaged
+      - name: Profiles
+        run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_profile.py
       - name: Crash while saving
         run: python3 tests/crash_save.py
       - name: Open the app like a user would
@@ -59,7 +61,10 @@ jobs:
       - name: Test the installed app
         shell: pwsh
         env: {PYTHONUTF8: '1'}
-        run: python tests\run.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --packaged
+        run: python tests\test_net.py; if ($LASTEXITCODE) { exit 1 }; python tests\run.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --packaged
+      - name: Profiles
+        shell: pwsh
+        run: '& "$env:HAUL_DIR\python\python.exe" -B tests\test_profile.py'
       - name: Crash while saving
         run: python tests\crash_save.py
       - uses: actions/upload-artifact@v4
