@@ -1,0 +1,201 @@
+"""Tests a real, running Haul against a local test server.
+
+Usage: python tests/run.py <python that runs Haul> <path to app.py> [--packaged]
+Works on Windows, macOS and Linux. No website is contacted, except PyPI for the update test.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+PY, APP = sys.argv[1:3]
+PACKAGED = '--packaged' in sys.argv
+ROOT = Path(tempfile.mkdtemp(prefix='haul test '))
+DATA, OUT, MEDIA = ROOT / 'data', ROOT / 'Ausgabe ü', ROOT / 'media'
+for d in (DATA, MEDIA):
+    d.mkdir()
+B = 'http://127.0.0.1:8099'
+(DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False, 'connections': 16}))
+ENV = {**os.environ, 'HAUL_DATA': str(DATA), 'HAUL_NO_WINDOW': '1', 'HAUL_OWN_FFMPEG': '1', 'NO_PROXY': '127.0.0.1',
+       'no_proxy': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1'}
+failed = []
+open_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
+def check(name, good, info=''):
+    print('PASS' if good else 'FAIL', name, '' if good else info, flush=True)
+    if not good:
+        failed.append(name)
+
+
+def boot():
+    global proc, url, token
+    proc = subprocess.Popen([PY, '-s', APP], env=ENV)
+    for _ in range(240):
+        time.sleep(0.25)
+        try:
+            url = 'http://127.0.0.1:%d' % json.loads((DATA / 'port.json').read_text())['port']
+            token = re.search(r"TOKEN = '(.*?)'", open_url(url + '/').read().decode())[1]
+            return
+        except (OSError, ValueError):
+            pass
+    log = DATA / 'haul.log'
+    sys.exit('Haul did not start.\n' + (log.read_text() if log.exists() else ''))
+
+
+def api(path, body=None):
+    req = urllib.request.Request(url + '/api/' + path, None if body is None else json.dumps(body).encode(), {'X-Token': token})
+    try:
+        return json.load(open_url(req, timeout=130))
+    except urllib.error.HTTPError as e:
+        return {'http': e.code, **json.loads(e.read())}
+
+
+def add(link, **opts):
+    r = api('add', {'items': [{'url': link}], 'opts': opts})
+    assert r.get('added') == 1, r
+    return api('state')['jobs'][0]['id']
+
+
+def get(jid):
+    return next(j for j in api('state')['jobs'] if j['id'] == jid)
+
+
+def wait(jid, states=('done', 'error'), limit=150):
+    end = time.time() + limit
+    while time.time() < end:
+        j = get(jid)
+        if j['status'] in states:
+            break
+        time.sleep(0.1)
+    return j
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def intact(j):
+    return j['status'] == 'done' and sha(j['path']) == BIG
+
+
+boot()
+ff = str(DATA / 'bin' / ('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'))
+check('own ffmpeg works', subprocess.run([ff, '-version'], capture_output=True).returncode == 0)
+
+
+def ffmpeg(*args):
+    subprocess.run([ff, '-v', 'error', '-y', *args], cwd=MEDIA, check=True)
+
+
+def streams(path):
+    text = subprocess.run([ff, '-hide_banner', '-i', path], capture_output=True).stderr.decode('utf-8', 'replace')
+    d = re.search(r'Duration: (\d+):(\d+):([\d.]+)', text)
+    return text.count('Video:'), text.count('Audio:'), text.count('Subtitle:'), int(d[1]) * 3600 + int(d[2]) * 60 + float(d[3])
+
+
+(MEDIA / 'big.bin').write_bytes(os.urandom(60_000_000))
+BIG = sha(MEDIA / 'big.bin')
+ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=12', '-f', 'lavfi', '-i', 'sine=440:d=12', '-c:v', 'libx264',
+       '-preset', 'ultrafast', '-b:v', '6M', '-c:a', 'aac', '-shortest', 'clip.mp4')
+ffmpeg('-i', 'clip.mp4', '-map', '0:v', '-map', '0:a', '-c', 'copy', '-f', 'dash', '-seg_duration', '4', 'dash.mpd')
+ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=640x360', '-frames:v', '1', 'poster.jpg')
+(MEDIA / 'en.srt').write_text('1\n00:00:01,000 --> 00:00:04,000\nHello\n')
+(MEDIA / 'rich.html').write_text('<html><title>Rich clip</title><video poster="/fast/poster.jpg"><source src="/slow/clip.mp4" '
+                                 'type="video/mp4"><track kind="subtitles" srclang="en" src="/fast/en.srt"></video>')
+server = subprocess.Popen([sys.executable, str(Path(__file__).with_name('server.py')), str(MEDIA)])
+time.sleep(1.5)
+try:
+    check('plain file', intact(wait(add(B + '/fast/big.bin'))))
+    t = time.time()
+    check('many connections', intact(wait(add(B + '/slow/big.bin'))))
+    took = time.time() - t
+    check('faster than one connection', took < 25, f'{took:.1f}s, one connection needs 40s')
+    check('server drops connections', intact(wait(add(B + '/flaky/big.bin'))))
+    check('server allows only four', intact(wait(add(B + '/max4/big.bin'))))
+    check('server without ranges', intact(wait(add(B + '/norange/big.bin'))))
+    j = wait(add(B + '/named/clip.mp4'))
+    check('file name cannot leave the folder', j['status'] == 'done' and Path(j['path']).parent == OUT, j)
+
+    i = add(B + '/slow/big.bin')
+    while get(i)['done'] < 8_000_000:
+        time.sleep(0.1)
+    api('job', {'id': i, 'action': 'pause'})
+    a = get(i)
+    check('pause', a['status'] == 'paused' and 0 < a['done'] < 60_000_000, a)
+    proc.kill()
+    proc.wait()
+    time.sleep(1.5)
+    boot()
+    check('list survives a crash', get(i)['status'] == 'paused')
+    api('job', {'id': i, 'action': 'resume'})
+    first = 0
+    while not first:
+        j = get(i)
+        first = j['done'] if j['status'] == 'running' and j['speed'] else j['done'] if j['status'] == 'done' else 0
+        time.sleep(0.02)
+    check('continues from the same place', first >= a['done'], (a['done'], first))
+    check('resumed file is intact', intact(wait(i)))
+    check('partial files are gone', not (OUT / '.haul-partial').exists())
+
+    api('settings', {'limit': 5_000_000})
+    i = add(B + '/fast/big.bin')
+    while not get(i)['done']:
+        time.sleep(0.1)
+    time.sleep(1)
+    d, t = get(i)['done'], time.time()
+    time.sleep(4)
+    rate = (get(i)['done'] - d) / (time.time() - t)
+    check('speed limit', 3.5e6 < rate < 6e6, f'{rate / 1e6:.2f} MB/s')
+    api('settings', {'limit': 0})
+    check('limit removed while running', intact(wait(i, limit=15)))
+
+    p = api('probe', {'url': B + '/fast/rich.html'})
+    check('finds a video in a page', p.get('kind') == 'video' and p.get('thumb'), p)
+    j = wait(add(B + '/fast/rich.html', subs='en'))
+    check('cover and subtitles', j['status'] == 'done' and streams(j['path'])[:3] == (2, 1, 1), (j.get('error'), j.get('path')))
+    j = wait(add(B + '/fast/dash.mpd'))
+    check('joins picture and sound', j['status'] == 'done' and streams(j['path'])[:2] == (1, 1), j.get('error'))
+    j = wait(add(B + '/page/fast/clip.mp4', mode='audio', audio='mp3'))
+    check('MP3', j['status'] == 'done' and j['path'].endswith('.mp3'), j.get('error'))
+    j = wait(add(B + '/page/fast/clip.mp4', clip=[3, 7]))
+    check('part of a video', j['status'] == 'done' and 3.6 < streams(j['path'])[3] < 4.5, j.get('error'))
+    j = wait(add(B + '/fast/none.bin'))
+    check('missing file is explained', (j.get('error') or {}).get('code') == 'gone', j.get('error'))
+    check('refuses local files', api('add', {'items': [{'url': 'file:///etc/passwd'}]}).get('http') == 400)
+
+    deno = subprocess.run([PY, '-s', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import app, os, shutil, subprocess;'
+                           'd = shutil.which("deno", path=app.worker_env()["PATH"]); print(d);'
+                           'sys.exit(subprocess.run([d, "--version"]).returncode if d else 1)', str(Path(APP).parent)],
+                          env=ENV, capture_output=True, text=True)
+    check('YouTube helper (deno) starts', deno.returncode == 0, deno.stdout + deno.stderr)
+
+    if PACKAGED:
+        api('update', {})
+        while api('state')['engine']['busy']:
+            time.sleep(0.5)
+        e = api('state')['engine']
+        check('engine update', re.search('newest|Updated', e['message']) and (DATA / 'engine' / 'yt_dlp').is_dir(), e)
+        check('works after the update', intact(wait(add(B + '/fast/big.bin'))))
+    subprocess.run([PY, '-s', APP, '--quit'], env=ENV, timeout=60)
+    try:
+        proc.wait(15)
+        check('quits when asked', True)
+    except subprocess.TimeoutExpired:
+        check('quits when asked', False)
+finally:
+    proc.kill()
+    server.kill()
+    if failed:
+        print((DATA / 'haul.log').read_text(encoding='utf-8', errors='replace')[-3000:])
+        for f in sorted((DATA / 'logs').glob('*.log'))[:4]:
+            print('----', f.name, '\n', f.read_text(encoding='utf-8', errors='replace')[-1500:])
+print(f'{len(failed)} failed' if failed else 'Everything passed')
+sys.exit(bool(failed))

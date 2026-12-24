@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Haul</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23123a6b'/%3E%3Cpath d='M16 6v13m-6-5 6 6 6-6' fill='none' stroke='%23fff' stroke-width='3.4'/%3E%3Cpath d='M7 26h18' stroke='%23ff6f91' stroke-width='3.4'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:Bricolage;src:url(/font/bricolage.woff2);font-weight:200 800}
+@font-face{font-family:Instrument;src:url(/font/instrument.woff2);font-weight:400 700}
+@font-face{font-family:Instrument;src:url(/font/instrument-ext.woff2);font-weight:400 700;unicode-range:U+100-2BA,U+1E00-1E9F,U+1EF2-1EFF,U+20A0-20AB}
+:root{color-scheme:light;--ground:#e6edf5;--deck:#fff;--sunk:#d5e0ec;--ink:#0f2a4d;--soft:#4a617f;--line:#bccbdc;--hull:#1c5fb0;--hull2:#4c8bd6;--on:#fff;--buoy:#c92a57;--done:#0d7565;--focus:#c92a57}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--ground:#0d1f38;--deck:#15304f;--sunk:#0a1829;--ink:#e8f0fa;--soft:#a3b8d2;--line:#2c4a6e;--hull:#7db4f5;--hull2:#4a86cd;--on:#0b1c33;--buoy:#ff8ba7;--done:#5fd1bb;--focus:#ff8ba7}}
+:root[data-theme=dark]{color-scheme:dark;--ground:#0d1f38;--deck:#15304f;--sunk:#0a1829;--ink:#e8f0fa;--soft:#a3b8d2;--line:#2c4a6e;--hull:#7db4f5;--hull2:#4a86cd;--on:#0b1c33;--buoy:#ff8ba7;--done:#5fd1bb;--focus:#ff8ba7}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;accent-color:var(--hull);background:var(--ground);color:var(--ink);font:400 15px/1.45 Instrument,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--deck);border-radius:6px;padding:7px 13px;font-weight:550}
+button:hover{border-color:var(--hull)}
+button.main{background:var(--hull);border-color:var(--hull);color:var(--on);font-weight:650}
+button.main:hover{filter:brightness(1.08)}
+button.quiet{background:none;border-color:transparent;color:var(--soft);padding:6px 9px}
+button.quiet:hover{color:var(--ink);background:var(--sunk)}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+input[type=text],input[type=number],input[type=time],input[type=datetime-local],select{background:var(--deck);border:1px solid var(--line);border-radius:6px;padding:7px 9px;min-width:0}
+input[type=checkbox]{width:17px;height:17px;vertical-align:middle;accent-color:var(--hull);margin:0;flex:none}
+body{height:100vh;overflow:hidden;display:grid;grid-template:auto minmax(0,1fr)/198px minmax(0,1fr)}
+h1{font:750 26px/1 Bricolage,sans-serif;letter-spacing:-.03em;margin:0}
+h2{font:700 21px/1.2 Bricolage,sans-serif;letter-spacing:-.01em;margin:0}
+h3{font:650 16px/1.3 Instrument,sans-serif;margin:0 0 10px}
+.muted{color:var(--soft)}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#tools{grid-column:1/3;display:flex;align-items:center;gap:3px;padding:8px 14px;background:var(--deck);border-bottom:1px solid var(--line)}
+#tools h1{width:170px;padding-left:8px}
+#tools button.t{display:flex;flex-direction:column;align-items:center;gap:2px;border-color:transparent;background:none;padding:6px 10px;min-width:66px;font-size:13px;line-height:1.2}
+#tools button.t:hover:not(:disabled){background:var(--sunk)}
+#tools button.t:disabled{opacity:.4}
+#tools button.t.go{background:var(--hull);color:var(--on)}#tools button.t.go:hover{background:var(--hull);filter:brightness(1.08)}
+#tools hr{width:1px;height:34px;border:0;background:var(--line);margin:0 7px}
+.gap{flex:1}
+#side{padding:12px 8px;overflow:auto;display:flex;flex-direction:column;gap:1px}
+#side button{display:flex;align-items:center;gap:10px;width:100%;border-color:transparent;background:none;text-align:left;padding:7px 10px;font-weight:500}
+#side button span{flex:1}#side button b{font-weight:500;color:var(--soft);font-size:14px}
+#side button:hover{background:var(--sunk)}
+#side button[aria-current=true]{background:var(--ink);color:var(--ground)}#side button[aria-current=true] b{color:inherit}
+#side hr{width:auto;border:0;border-top:1px solid var(--line);margin:9px 10px}
+#side .rate{margin-top:auto;padding:12px 10px 2px;color:var(--soft);font-size:14px}.rate b{display:block;color:var(--ink);font:700 19px/1.3 Bricolage,sans-serif}
+#work{display:flex;flex-direction:column;min-height:0;background:var(--deck);border-left:1px solid var(--line)}
+#scroll{flex:1;overflow:auto;min-height:0}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th{position:sticky;top:0;background:var(--deck);z-index:1;text-align:left;padding:0;font-weight:550;box-shadow:inset 0 -1px var(--line)}
+th button{border:0;background:none;border-radius:0;padding:9px 10px;width:100%;text-align:left;color:var(--soft);font-size:14px;white-space:nowrap}
+th button:hover{color:var(--ink)}
+td{padding:7px 10px;border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:49px}
+td:first-child,th:first-child{width:38px;padding:0 0 0 14px}
+tbody tr{cursor:default}tbody tr:hover{background:color-mix(in srgb,var(--sunk) 45%,transparent)}
+tbody tr.on{background:color-mix(in srgb,var(--hull) 17%,var(--deck))}
+.c-size{width:104px}.c-prog{width:26%}.c-speed{width:98px}.c-left{width:104px}.c-date{width:122px}
+.file{display:flex;gap:11px;align-items:center}
+.file>span{overflow:hidden;text-overflow:ellipsis}
+.pic{width:52px;height:32px;border-radius:4px;background:var(--sunk);display:grid;place-items:center;overflow:hidden;color:var(--soft);font-weight:650;font-size:12px;flex:none}
+.pic img{width:100%;height:100%;object-fit:cover}
+.prog{display:flex;gap:9px;align-items:center}.prog .hold{flex:1;margin:0;height:11px}.prog span{min-width:38px;text-align:right}
+.word{overflow:hidden;text-overflow:ellipsis}
+.done .word{color:var(--done);font-weight:600}.error .word,.waiting .word{color:var(--buoy)}
+#info{border-top:1px solid var(--line);padding:13px 18px 15px;background:var(--ground);max-height:46%;overflow:auto}
+#info .top{display:flex;gap:10px;align-items:center;margin-bottom:9px}
+#info .top strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650}
+#info .hold{height:20px}
+#info p{margin:7px 0 0;overflow-wrap:anywhere}
+#info pre{background:var(--sunk);padding:10px;border-radius:6px;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0 0;max-height:150px;overflow:auto}
+#menu{position:fixed;z-index:8;background:var(--deck);border:1px solid var(--line);border-radius:8px;padding:5px;min-width:190px;box-shadow:0 8px 26px rgb(8 22 42/.28)}
+#menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 11px;font-weight:500;border-radius:5px}
+#menu button:hover,#menu button:focus{background:var(--sunk)}
+.drop{display:flex;gap:10px;align-items:flex-start;background:var(--deck);border:2px solid var(--hull);border-radius:10px;padding:9px}
+.drop.over{border-style:dashed;border-color:var(--buoy)}
+.drop textarea{flex:1;border:0;background:none;resize:none;padding:8px 8px;outline:0;font-size:17px;line-height:1.4;height:40px;max-height:190px}
+.drop textarea::placeholder{color:var(--soft)}
+.drop:focus-within{box-shadow:0 0 0 3px color-mix(in srgb,var(--hull) 25%,transparent)}
+.drop button{height:40px}
+.panel{background:var(--deck);border-radius:10px;padding:18px;margin-top:12px}
+.found{display:flex;gap:18px}
+.found img{width:208px;aspect-ratio:16/9;object-fit:cover;border-radius:5px;background:var(--sunk);flex:none}
+.found>div{min-width:0;flex:1}
+.found h2{overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.muted{color:var(--soft)}
+.found p{margin:5px 0 0}
+.pick{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
+.pick button{display:flex;flex-direction:column;align-items:flex-start;line-height:1.25;padding:7px 12px;min-width:74px}
+.pick small{color:var(--soft);font-size:13px;font-weight:400}
+.pick button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--deck)}
+.pick button[aria-pressed=true] small{color:inherit;opacity:.8}
+.tabs{display:inline-flex;background:var(--sunk);border-radius:7px;padding:3px}
+.tabs button{border:0;background:none;padding:5px 14px;color:var(--soft)}
+.tabs button[aria-pressed=true]{background:var(--deck);color:var(--ink)}
+details{margin-top:14px}summary{cursor:pointer;color:var(--hull);font-weight:550;width:max-content}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px 22px;margin-top:12px}
+.grid label>span,.set label>span{display:block;margin-bottom:4px}
+.grid input:not([type=checkbox]),.grid select{width:100%}
+.check{display:flex;gap:9px;align-items:flex-start}.check input{margin-top:2px}
+.pair{display:flex;gap:8px;align-items:center}
+.foot{display:flex;gap:10px;align-items:center;margin-top:18px;flex-wrap:wrap}
+.entries{max-height:290px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin-top:12px}
+.entries label{display:flex;gap:10px;align-items:center;padding:7px 11px}
+.entries label:nth-child(even){background:color-mix(in srgb,var(--sunk) 35%,transparent)}
+.entries span:nth-child(2){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.note{margin:0;color:var(--buoy);font-weight:550}
+.body{padding:2px 24px 22px}.panel{padding:16px 0 0;margin:0;background:none}
+.empty{padding:60px 34px;max-width:60ch}.empty p{margin:7px 0 0;color:var(--soft)}.empty button{margin-top:16px}
+/* The hold: one block per connection, filling where that connection writes in the file. */
+.hold{position:relative;height:14px;background:var(--sunk);border-radius:3px;overflow:hidden;margin:4px 0 2px}
+.hold i{position:absolute;top:0;bottom:0;background:var(--hull)}
+.hold i.odd{background:var(--hull2)}
+.hold u{position:absolute;top:0;bottom:0;width:2px;background:var(--ground)}
+.hold.busy::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(115deg,var(--hull) 0 12px,var(--hull2) 12px 24px);animation:slide 1s linear infinite;background-size:200% 100%}
+@keyframes slide{to{transform:translateX(26px)}}
+.hold.busy::after{left:-28px}
+.paused .hold i{opacity:.55}
+dialog{border:0;border-radius:12px;background:var(--ground);color:var(--ink);padding:0;width:min(680px,calc(100vw - 32px));max-height:calc(100vh - 48px)}
+dialog::backdrop{background:rgb(8 22 42/.55)}
+.dhead{position:sticky;top:0;background:var(--ground);display:flex;justify-content:space-between;align-items:center;padding:18px 24px 12px;z-index:1}
+.set{padding:16px 0;margin:0 24px;border-top:1px solid var(--line);display:grid;gap:13px}
+.set h3{margin:0}.set p{margin:0;color:var(--soft);max-width:66ch}
+.set .row{display:flex;gap:14px;flex-wrap:wrap;align-items:end}
+.set .row label{flex:1;min-width:150px}.set .row input,.set .row select{width:100%}
+.mark{display:inline-block;background:var(--ink);color:var(--deck);padding:8px 13px;border-radius:6px;text-decoration:none;font-weight:600;cursor:grab}
+#toast{position:fixed;left:50%;top:78px;transform:translateX(-50%);background:var(--ink);color:var(--ground);padding:10px 16px;border-radius:7px;max-width:min(560px,90vw);z-index:9;font-weight:550}
+@media(max-width:1010px){.c-date,.c-left{display:none}#tools button.t{min-width:54px;padding:6px 6px}#tools h1{width:auto;padding-right:12px}}
+@media(max-width:760px){body{grid-template:auto auto minmax(0,1fr)/minmax(0,1fr)}#tools{grid-column:1;flex-wrap:wrap}#tools hr,.gap{display:none}#side{flex-direction:row;padding:6px 8px}#side button{width:auto;white-space:nowrap}#side hr,#side .rate{display:none}#work{border-left:0}.c-size,.c-speed{display:none}.c-prog{width:36%}.found{flex-direction:column}.found img{width:100%}.drop{flex-wrap:wrap}.drop textarea{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){.hold.busy::after{animation:none}}
+</style>
+</head>
+<body>
+<header id="tools">
+  <h1>Haul</h1>
+  <button class="t go" id="t-add">Add link</button>
+  <hr>
+  <button class="t" id="t-start">Start</button>
+  <button class="t" id="t-pause">Pause</button>
+  <button class="t" id="t-remove">Remove</button>
+  <button class="t" id="t-open">Open</button>
+  <button class="t" id="t-folder">Folder</button>
+  <hr>
+  <button class="t" id="t-startall">Start all</button>
+  <button class="t" id="t-pauseall">Pause all</button>
+  <button class="t" id="t-clear">Clear done</button>
+  <span class="gap"></span>
+  <select id="limit" aria-label="Speed limit"></select>
+  <button class="t" id="t-settings">Settings</button>
+</header>
+<nav id="side" aria-label="Categories"></nav>
+<main id="work">
+  <div id="scroll">
+    <table id="table"><thead><tr id="head"></tr></thead><tbody id="list"></tbody></table>
+    <div class="empty" id="empty"></div>
+  </div>
+  <section id="info" aria-label="Selected download" hidden></section>
+</main>
+<div id="menu" role="menu" hidden></div>
+
+<dialog id="add" aria-labelledby="ah">
+  <div class="dhead"><h2 id="ah">Add link</h2><button id="closeAdd">Close</button></div>
+  <div class="body">
+    <div class="drop" id="drop">
+      <textarea id="links" rows="1" spellcheck="false" aria-label="Links to download" placeholder="Paste a link, or several"></textarea>
+      <button id="paste">Paste</button>
+      <button class="main" id="look">Find</button>
+    </div>
+    <section class="panel" id="panel" aria-live="polite" hidden></section>
+  </div>
+</dialog>
+
+<dialog id="settings" aria-labelledby="sh">
+  <div class="dhead"><h2 id="sh">Settings</h2><button id="closeSettings">Close</button></div>
+  <div class="set"><h3>Folder</h3>
+    <div class="row"><label><span>Save downloads in</span><input type="text" data-set="folder"></label><button id="pick">Choose folder</button></div>
+    <label><span>Sort into subfolders</span><select data-set="sort"><option value="">No, keep everything together</option><option value="type">By type: Video, Music, Documents</option><option value="site">By website</option></select></label>
+  </div>
+  <div class="set"><h3>Speed</h3>
+    <div class="row">
+      <label><span>Downloads at the same time</span><input type="number" min="1" max="30" data-set="parallel"></label>
+      <label><span>Connections per download</span><input type="number" min="1" max="32" data-set="connections"></label>
+    </div>
+    <p>More connections help when a server limits each one. If a site starts refusing downloads, use fewer.</p>
+    <label class="check"><input type="checkbox" data-set="window_on"><span>Only download between these hours</span></label>
+    <div class="row"><label><span>From</span><input type="time" data-set="window_from"></label><label><span>Until</span><input type="time" data-set="window_to"></label></div>
+  </div>
+  <div class="set"><h3>Sign-in</h3>
+    <p>For your own private or members-only videos, Haul can use the sign-in you already have in a browser. Your password is never read. Use this sparingly: sites may restrict accounts that download a lot.</p>
+    <label><span>Use the sign-in from</span><select data-set="browser"><option value="">None</option><option value="firefox">Firefox (most reliable)</option><option value="safari">Safari</option><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option></select></label>
+    <p id="cookieHint"></p>
+  </div>
+  <div class="set"><h3>Send links from your browser</h3>
+    <p>Drag this button to your bookmarks bar. Click it on any page to send that page to Haul.</p>
+    <div><a class="mark" id="mark" href="#">Send to Haul</a></div>
+    <label class="check"><input type="checkbox" data-set="clipboard"><span>Pick up copied links when I switch to this window</span></label>
+    <label class="check"><input type="checkbox" data-set="notify"><span>Notify me when a download finishes</span></label>
+  </div>
+  <div class="set"><h3>Files</h3>
+    <label class="check"><input type="checkbox" data-set="tags"><span>Add title, artist, chapters and cover picture</span></label>
+  </div>
+  <div class="set"><h3>Torrents</h3>
+    <p>Off by default. While a torrent downloads, your computer also uploads parts of it and other people can see your internet address. Haul stops sharing when the download is complete.</p>
+    <div class="row"><button id="torrents">Turn on torrents</button></div>
+  </div>
+  <div class="set"><h3>Network and engine</h3>
+    <label><span>Proxy (optional)</span><input type="text" data-set="proxy" placeholder="socks5://127.0.0.1:1080"></label>
+    <label><span>Appearance</span><select data-set="theme"><option value="">Same as the computer</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <p id="engine"></p>
+    <label class="check"><input type="checkbox" data-set="auto_update"><span>Update the engine every day. Sites change often, so this keeps downloads working.</span></label>
+    <div class="row"><button id="update">Update now</button><button id="quit">Quit Haul</button></div>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+
+<script nonce="__NONCE__">
+'use strict'
+const TOKEN = '__TOKEN__', $ = id => document.getElementById(id)
+let S = null, found = null, choice = {}, lastClip = '', wasDone = null
+
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null) continue
+    if (k === 'class') n.className = v
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v)
+    else if (k in n && k !== 'list') n[k] = v
+    else n.setAttribute(k, v)
+  }
+  n.append(...kids.flat().filter(k => k != null && k !== false))
+  return n
+}
+async function api(path, body, raw) {
+  let r
+  try {
+    r = await fetch('/api/' + path, body === undefined ? { headers: { 'X-Token': TOKEN } } :
+      { method: 'POST', headers: { 'X-Token': TOKEN, ...(raw || {}) }, body: raw ? body : JSON.stringify(body) })
+  } catch { throw new Error('Haul has been closed. Start it again to continue.') }
+  const j = await r.json()
+  if (r.status === 403) throw new Error('Haul was restarted. Reload this window.')
+  if (!r.ok) throw new Error(j.error)
+  return j
+}
+let toastTimer
+function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 4500) }
+const act = f => async (...a) => { try { await f(...a) } catch (e) { toast(e.message) } }
+
+const size = b => { if (b == null) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++ } return (i < 2 || b >= 100 ? Math.round(b) : b.toFixed(1)) + ' ' + u[i] }
+const clock = s => { if (s == null) return ''; s = Math.round(s); const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}` }
+const left = s => s == null ? '' : s < 60 ? `${Math.max(1, Math.round(s))} s left` : s < 5400 ? `${Math.round(s / 60)} min left` : `${(s / 3600).toFixed(1)} h left`
+const when = t => { const d = new Date(t * 1000), same = d.toDateString() === new Date().toDateString(); return d.toLocaleString([], same ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }
+const resName = r => ({ 4320: '8K', 2160: '4K' })[r] || r + 'p'
+function seconds(t) {
+  t = t.trim(); if (!t) return 0
+  if (!/^\d+(:\d{1,2}){0,2}(\.\d+)?$/.test(t)) throw new Error('Write times like 1:30 or 0:01:30.')
+  return t.split(':').reduce((a, b) => a * 60 + parseFloat(b), 0)
+}
+const linksIn = t => [...new Set((t.match(/(https?:\/\/|magnet:\?)[^\s<>"]+/gi) || []).map(u => u.replace(/[),.;]+$/, m => u.includes('(') && m[0] === ')' ? m : '')))]
+
+/* finding */
+function grow() { const t = $('links'); t.style.height = '40px'; t.style.height = Math.min(190, t.scrollHeight) + 'px' }
+async function look(playlist) {
+  const text = $('links').value, urls = linksIn(text)
+  const panel = $('panel')
+  if (!urls.length) {
+    if (!text.trim()) return $('links').focus()
+    panel.hidden = false
+    return panel.replaceChildren(el('p', { class: 'note' }, 'There is no link in that text. A link starts with https://'))
+  }
+  choice = defaults(); panel.hidden = false
+  if (urls.length > 1) { found = { batch: urls }; return draw() }
+  found = { url: urls[0] }; const mine = found
+  $('look').disabled = true
+  panel.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, 'Looking at the page. This can take a few seconds.'))
+  let r
+  try { r = await api('probe', { url: urls[0], playlist: playlist === true }) }
+  catch (e) { r = { error: { message: e.message } } }
+  $('look').disabled = false
+  if (found !== mine) return
+  Object.assign(found, r)
+  if (r.qualities?.length) {
+    const fits = r.qualities.map(q => q.res), want = choice.res
+    choice.res = !want ? 0 : fits.find(x => x <= want) || fits.at(-1)
+  }
+  if (r.entries) found.on = new Set(r.entries.map((_, i) => i))
+  draw()
+}
+const defaults = () => { const s = S?.settings || {}; return { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor, from: '', to: '', at: '' } }
+const press = (label, sub, on, f) => el('button', { type: 'button', 'aria-pressed': String(on), onclick: f }, label, sub ? el('small', {}, sub) : null)
+
+function draw() {
+  const p = $('panel'), f = found
+  if (!f) { p.hidden = true; return }
+  const more = p.querySelector('details')?.open
+  if (f.error) {
+    return p.replaceChildren(el('p', { class: 'note' }, f.error.message),
+      f.error.detail ? el('details', {}, el('summary', {}, 'Details'), el('p', { class: 'muted', style: 'overflow-wrap:anywhere' }, f.error.detail)) : null || '',
+      el('div', { class: 'foot' }, el('button', { onclick: () => look() }, 'Try again'),
+        ['login', 'cookies'].includes(f.error.code) ? el('button', { onclick: () => { $('add').close(); $('settings').showModal() } }, 'Open settings') : null))
+  }
+  const c = choice, video = f.batch || f.kind === 'video', kids = []
+  const set = (k, v) => () => { c[k] = v; draw() }
+  const text = []
+  if (f.batch) text.push(el('h2', {}, `${f.batch.length} links`), el('p', { class: 'muted' }, 'Each one becomes its own download, in the quality you choose here.'))
+  else {
+    text.push(el('h2', {}, f.title))
+    const bits = [f.by, f.duration ? clock(f.duration) : '', f.entries ? `${f.entries.length} videos` : '', f.kind === 'file' ? size(f.size) || 'Unknown size' : '', f.live ? 'Live now' : ''].filter(Boolean)
+    if (bits.length) text.push(el('p', { class: 'muted' }, bits.join(', ')))
+    if (f.kind === 'file' && !f.split) text.push(el('p', { class: 'muted' }, 'This server allows one connection and no resuming.'))
+    if (f.kind === 'torrent' && !S.engine.torrents) text.push(el('p', { class: 'note' }, 'Torrents are off. Turn them on in Settings first.'))
+    if (f.seen) text.push(el('p', { class: 'note' }, 'You already downloaded this.'))
+    if (f.in_list) text.push(el('p', {}, el('button', { class: 'quiet', style: 'margin-left:-9px', onclick: () => look(true) }, 'Show the whole playlist')))
+  }
+  if (video) {
+    const box = el('div', { style: 'margin-top:14px' }, el('div', { class: 'tabs' }, press('Video', '', c.mode === 'video', set('mode', 'video')), press('Sound only', '', c.mode === 'audio', set('mode', 'audio'))))
+    const q = el('div', { class: 'pick' })
+    if (c.mode === 'audio') for (const [k, a, b] of [['mp3', 'MP3', 'Plays everywhere'], ['m4a', 'M4A', 'Smaller, good on Apple'], ['original', 'Original', 'Not converted']]) q.append(press(a, b, c.audio === k, set('audio', k)))
+    else if (f.qualities?.length) for (const x of f.qualities.slice(0, 9)) q.append(press(resName(x.res), x.size ? size(x.size) : '', c.res === x.res || (!c.res && x === f.qualities[0]), set('res', x.res)))
+    else for (const r of [0, 2160, 1440, 1080, 720, 480]) q.append(press(r ? resName(r) : 'Best', '', c.res === r, set('res', r)))
+    box.append(q); text.push(box)
+  }
+  kids.push(el('div', { class: 'found' }, f.thumb ? el('img', { src: '/thumb/' + f.thumb, alt: '' }) : null, el('div', {}, text)))
+  if (f.entries) {
+    const count = () => { go.textContent = label(); go.disabled = !f.on.size; all.checked = f.on.size === f.entries.length }
+    const all = el('input', { type: 'checkbox', checked: f.on.size === f.entries.length, onchange: e => { f.on = new Set(e.target.checked ? f.entries.map((_, i) => i) : []); list.querySelectorAll('input').forEach(x => x.checked = e.target.checked); count() } })
+    const list = el('div', { class: 'entries' }, f.entries.map((e, i) => el('label', {}, el('input', { type: 'checkbox', checked: f.on.has(i), onchange: x => { x.target.checked ? f.on.add(i) : f.on.delete(i); count() } }), el('span', {}, e.title), el('span', { class: 'muted' }, clock(e.duration)))))
+    kids.push(el('label', { class: 'check', style: 'margin-top:16px;padding-left:12px' }, all, el('span', {}, 'All videos')), list)
+  }
+  const field = (k, ph, type = 'text') => el('input', { type, value: c[k] || '', placeholder: ph, oninput: e => c[k] = e.target.value })
+  const grid = el('div', { class: 'grid' })
+  if (video) {
+    if (!f.batch && !f.entries) grid.append(el('div', {}, el('span', { style: 'display:block;margin-bottom:4px' }, 'Only a part of it'), el('div', { class: 'pair' }, Object.assign(field('from', 'Start, 0:30'), { ariaLabel: 'Start time' }), Object.assign(field('to', 'End, 1:45'), { ariaLabel: 'End time' }))))
+    if (c.mode === 'video') grid.append(
+      el('label', {}, el('span', {}, 'Subtitles, as language codes'), field('subs', 'en, de')),
+      el('label', {}, el('span', {}, 'File type'), el('select', { onchange: e => c.container = e.target.value }, el('option', { value: 'mp4', selected: c.container === 'mp4' }, 'MP4, plays on most devices'), el('option', { value: 'mkv', selected: c.container === 'mkv' }, 'MKV, highest quality'))))
+    grid.append(el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: c.sponsor, onchange: e => c.sponsor = e.target.checked }), el('span', {}, 'Cut out sponsor segments (YouTube)')))
+  }
+  grid.append(el('label', {}, el('span', {}, 'Start later'), field('at', '', 'datetime-local')))
+  kids.push(el('details', { open: more }, el('summary', {}, 'More options'), grid))
+  const label = () => { const n = f.batch ? f.batch.length : f.entries ? f.on.size : 1; return n === 1 && !f.batch ? 'Download' : `Download ${n}` }
+  const go = el('button', { class: 'main', onclick: act(download) }, label())
+  kids.push(el('div', { class: 'foot' }, go, el('button', { onclick: () => { found = null; $('links').value = ''; grow(); draw(); $('add').close() } }, 'Cancel')))
+  p.replaceChildren(...kids)
+}
+
+async function download() {
+  const f = found, c = choice, opts = { mode: c.mode, res: c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }
+  const a = seconds(c.from || ''), b = seconds(c.to || '')
+  if (a || b) opts.clip = [a, b]
+  if (c.at) opts.start_at = new Date(c.at) / 1000
+  const items = f.batch ? f.batch.map(url => ({ url, kind: url.startsWith('magnet') ? 'torrent' : 'video' })) :
+    f.entries ? f.entries.filter((_, i) => f.on.has(i)).map(e => ({ ...e, by: f.by })) :
+      [{ url: f.url, title: f.title, by: f.by, thumb: f.thumb, duration: f.duration, kind: f.kind, size: f.kind === 'file' ? f.size : null }]
+  const r = await api('add', { items, opts })
+  if (f.batch || f.kind === 'video') api('settings', { mode: c.mode, res: f.qualities?.[0]?.res === c.res && c.res < S.settings.res ? S.settings.res : c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }).catch(() => {})
+  found = null; $('links').value = ''; grow(); draw(); $('add').close(); view = 'all'
+  toast(r.added === 1 ? 'Added to your downloads' : `Added ${r.added} downloads`)
+  refresh()
+}
+
+/* list */
+const PATHS = {
+  add: 'M12 5v14M5 12h14', start: 'M7 5l12 7-12 7z', pause: 'M8 5v14M16 5v14', remove: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', open: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', folder: 'M3 6h6l2 3h10v11H3z',
+  startall: 'M4 5l8 7-8 7zM13 5l8 7-8 7z', pauseall: 'M5 5v14M10 5v14M17 9v6M21 9v6', clear: 'M4 12l5 5L20 6', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6',
+  all: 'M4 6h16M4 12h16M4 18h16', active: 'M12 4v11M7 10l5 5 5-5M5 20h14', done: 'M4 12l5 5L20 6', failed: 'M12 5v9M12 18.5v.5', Video: 'M3 6h12v12H3zM15 11l6-4v10l-6-4', Music: 'M9 18V5l10-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM19 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z',
+  Pictures: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4', Documents: 'M6 3h8l4 4v14H6zM9 12h6M9 16h6', Archives: 'M4 4h16v5H4zM5 9v11h14V9M10 13h4', Programs: 'M4 5h16v14H4zM4 9h16', Torrents: 'M6 6v6a6 6 0 0 0 12 0V6M4 6h4M16 6h4', Other: 'M6 3h8l4 4v14H6z' }
+function icon(n) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', PATHS[n]); s.append(p); return s }
+document.querySelectorAll('#tools .t').forEach(b => b.prepend(icon(b.id.slice(2))))
+const EXT = { Music: 'mp3 m4a flac wav ogg opus aac', Video: 'mp4 mkv webm mov avi m4v ts', Pictures: 'jpg jpeg png gif webp heic svg', Archives: 'zip rar 7z tar gz xz bz2 zst', Documents: 'pdf doc docx xls xlsx ppt pptx txt csv epub odt', Programs: 'exe msi dmg pkg deb rpm appimage iso' }
+const typeOf = j => { if (j.kind === 'torrent') return 'Torrents'; if (j.kind !== 'file') return j.opts.mode === 'audio' ? 'Music' : 'Video'; const x = j.title.split('.').pop().toLowerCase(); return Object.keys(EXT).find(k => EXT[k].split(' ').includes(x)) || 'Other' }
+const VIEWS = { all: ['All downloads', () => true], active: ['In progress', j => !['done', 'error'].includes(j.status)], done: ['Finished', j => j.status === 'done'], failed: ['Failed', j => j.status === 'error'] }
+const inView = k => VIEWS[k] ? VIEWS[k][1] : j => typeOf(j) === k
+const COLS = [['title', 'Name', ''], ['total', 'Size', 'c-size'], ['pct', 'Progress', 'c-prog'], ['speed', 'Speed', 'c-speed'], ['eta', 'Time left', 'c-left'], ['added', 'Added', 'c-date']]
+const pctOf = j => j.status === 'done' ? 100 : j.total ? Math.min(100, j.done / j.total * 100) : 0
+const rows = new Map(), sel = new Set(), note = new Map()
+let view = 'all', sort = ['added', -1], anchor = null, shown = []
+
+const job = (id, action, value) => act(async () => { await api('job', { id, action, value }); await refresh() })
+const picked = () => S.jobs.filter(j => sel.has(j.id))
+const each = (action, ok) => act(async () => { for (const j of picked().filter(ok)) await api('job', { id: j.id, action }); await refresh() })
+const CAN = { start: j => ['paused', 'error', 'waiting', 'queued'].includes(j.status), pause: j => ['running', 'processing', 'waiting', 'queued'].includes(j.status), open: j => j.status === 'done' }
+
+function amount(j) { return j.total ? `${size(j.done)} of ${size(j.total)}` : j.done ? size(j.done) : '' }
+function word(j) {
+  if (j.status === 'running') return j.done || j.speed ? '' : j.kind === 'torrent' ? 'Looking for people who have this file' : 'Getting ready'
+  if (j.status === 'processing') return j.stage
+  if (j.status === 'queued') return j.start_at > S.now ? `Starts ${when(j.start_at)}` : !S.hours && S.settings.window_on ? `Waits until ${S.settings.window_from}` : 'Waiting for its turn'
+  if (j.status === 'waiting') return `Tries again in ${Math.max(1, Math.round(j.retry_at - S.now))} s`
+  return { done: 'Finished', paused: 'Paused', error: 'Failed' }[j.status]
+}
+function bar(hold, j) {
+  const p = pctOf(j)
+  hold.classList.toggle('busy', j.status === 'processing')
+  hold.setAttribute('aria-valuenow', Math.round(p))
+  const segs = j.segs?.length ? j.segs : [[0, p / 100, 1]]
+  while (hold.children.length < segs.length * 2) hold.append(el('i'), el('u'))
+  while (hold.children.length > segs.length * 2) hold.lastChild.remove()
+  segs.forEach(([a, b], i) => { const f = hold.children[i * 2], c = hold.children[i * 2 + 1]; f.className = i % 2 ? 'odd' : ''; f.style.left = a * 100 + '%'; f.style.width = (b - a) * 100 + '%'; c.style.left = `calc(${a * 100}% - 1px)`; c.hidden = !i })
+}
+const newHold = () => el('div', { class: 'hold', role: 'progressbar', 'aria-label': 'Progress', 'aria-valuemin': 0, 'aria-valuemax': 100 })
+const setText = (n, t) => { if (n.textContent !== t) n.textContent = t }
+
+function row(id) {
+  const r = { box: el('input', { type: 'checkbox', onclick: e => { e.stopPropagation(); e.target.checked ? sel.add(id) : sel.delete(id); anchor = id; paint() } }), pic: el('div', { class: 'pic' }), name: el('span'), size: el('td', { class: 'c-size' }), hold: newHold(), num: el('span'), word: el('div', { class: 'word' }), speed: el('td', { class: 'c-speed' }), left: el('td', { class: 'c-left' }), date: el('td', { class: 'c-date' }) }
+  r.prog = el('div', { class: 'prog' }, r.hold, r.num)
+  r.tr = el('tr', { onclick: e => choose(id, e), ondblclick: () => { const j = S.jobs.find(x => x.id === id); job(id, CAN.open(j) ? 'open' : CAN.start(j) ? 'resume' : 'pause')() }, oncontextmenu: e => { e.preventDefault(); if (!sel.has(id)) { sel.clear(); sel.add(id); paint() } menu(e.clientX, e.clientY) } },
+    el('td', {}, r.box), el('td', {}, el('div', { class: 'file' }, r.pic, r.name)), r.size, el('td', { class: 'c-prog' }, r.prog, r.word), r.speed, r.left, r.date)
+  return r
+}
+function choose(id, e) {
+  if (e.shiftKey && anchor) { const a = shown.findIndex(j => j.id === anchor), b = shown.findIndex(j => j.id === id); shown.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(j => sel.add(j.id)) }
+  else if (e.ctrlKey || e.metaKey) sel.has(id) ? sel.delete(id) : sel.add(id)
+  else { sel.clear(); sel.add(id) }
+  if (!e.shiftKey) anchor = id
+  paint()
+}
+function paintRow(r, j) {
+  const cls = j.status + (sel.has(j.id) ? ' on' : ''); if (r.tr.className !== cls) r.tr.className = cls
+  r.box.checked = sel.has(j.id); r.box.ariaLabel = 'Select ' + j.title
+  if (r.name.textContent !== j.title) { r.name.textContent = j.title; r.name.title = j.title }
+  const x = j.title.split('.').pop(), pic = j.thumb || (j.kind === 'file' && x.length < 6 ? x.toUpperCase() : '#' + typeOf(j))
+  if (r.key !== pic) { r.key = pic; r.pic.replaceChildren(j.thumb ? el('img', { src: '/thumb/' + j.thumb, alt: '' }) : pic[0] === '#' ? icon(pic.slice(1)) : pic) }
+  setText(r.size, size(j.total) || (j.done ? size(j.done) : ''))
+  const w = word(j), withBar = j.status === 'running' && !w || j.status === 'processing' || (j.status === 'paused' && j.done)
+  r.prog.hidden = !withBar; r.word.hidden = withBar; setText(r.word, w); r.word.title = j.error?.message || ''
+  if (withBar) { bar(r.hold, j); setText(r.num, j.status === 'processing' ? '' : j.total ? Math.floor(pctOf(j)) + '%' : '') ; r.num.hidden = j.status === 'processing' }
+  setText(r.speed, j.speed ? size(j.speed) + '/s' : ''); setText(r.left, left(j.eta).replace(' left', '')); setText(r.date, when(j.added))
+}
+
+/* everything you can do with one download: used by the right-click menu and the details */
+function actions(j) {
+  const ask = (t, d) => prompt(t, d)
+  return [
+    CAN.open(j) && ['Open', job(j.id, 'open')], CAN.open(j) && ['Show in folder', job(j.id, 'reveal')],
+    CAN.start(j) && [{ error: 'Try again', paused: 'Continue' }[j.status] || 'Start now', job(j.id, 'resume')], CAN.pause(j) && ['Pause', job(j.id, 'pause')],
+    ['queued', 'paused'].includes(j.status) && ['Move to front', job(j.id, 'front')],
+    j.status !== 'done' && ['Limit this one', () => { const v = ask('Most MB per second for this download (0 for no limit)', (j.limit || 0) / 1e6); if (v !== null) job(j.id, 'limit', Math.round(parseFloat(v.replace(',', '.')) * 1e6) || 0)() }],
+    j.status !== 'done' && j.kind === 'file' && ['Change link', () => { const v = ask('If the old link expired, paste the new one. The download carries on where it stopped.', j.url); if (v) job(j.id, 'link', v)() }],
+    ['Copy link', () => copy(j.url)],
+    CAN.open(j) && j.kind !== 'torrent' && ['Checksum', act(async () => { const h = await api('job', { id: j.id, action: 'hash' }); note.set(j.id, `SHA-256  ${h.sha256}\nMD5      ${h.md5}`); sel.clear(); sel.add(j.id); paint() })],
+    CAN.open(j) && ['Download again', job(j.id, 'again')],
+    ['error', 'waiting'].includes(j.status) && ['Technical details', act(async () => { const l = await api('job', { id: j.id, action: 'log' }); note.set(j.id, [j.error?.detail, l.log].filter(Boolean).join('\n\n') || 'Nothing was recorded.'); paint() })],
+    ['Remove from list', job(j.id, 'remove')],
+    CAN.open(j) && j.kind !== 'torrent' && ['Delete file', () => confirm(`Delete “${j.title}” from your computer?`) && job(j.id, 'delete')()]].filter(Boolean)
+}
+function menu(x, y) {
+  const p = picked(), m = $('menu')
+  const items = p.length === 1 ? actions(p[0]) : [p.some(CAN.start) && ['Start', each('resume', CAN.start)], p.some(CAN.pause) && ['Pause', each('pause', CAN.pause)], ['Copy links', () => copy(p.map(j => j.url).join('\n'))], ['Remove from list', each('remove', () => true)]].filter(Boolean)
+  m.replaceChildren(...items.map(([t, f]) => el('button', { role: 'menuitem', onclick: () => { m.hidden = true; f() } }, t)))
+  m.hidden = false
+  m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + 'px'; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + 'px'
+  m.firstChild?.focus()
+}
+let infoHold, infoKey
+function paintInfo() {
+  const p = picked(), box = $('info'), j = p[0]
+  if (!p.length) { box.hidden = true; infoKey = null; return }
+  box.hidden = false
+  const key = p.length + '|' + j.id + j.status + j.title + (note.get(j.id) || '')
+  if (key !== infoKey) {
+    infoKey = key; infoHold = newHold()
+    if (p.length > 1) return box.replaceChildren(el('div', { class: 'top', style: 'margin:0' }, el('strong', {}, `${p.length} downloads selected, ${size(p.reduce((a, x) => a + (x.total || 0), 0))}`)))
+    box.replaceChildren(
+      el('div', { class: 'top' }, el('strong', { title: j.title }, j.title), el('button', { onclick: e => { e.stopPropagation(); const r = e.target.getBoundingClientRect(); menu(r.right - 200, r.top - 40) } }, 'More'), el('button', { onclick: () => { sel.clear(); paint() } }, 'Close')),
+      j.status === 'done' ? '' : infoHold, el('p', { id: 'line' }), j.error && ['error', 'waiting'].includes(j.status) ? el('p', { class: 'note' }, j.error.message) : '',
+      el('p', { class: 'muted' }, j.path || j.url), note.get(j.id) ? el('pre', {}, note.get(j.id)) : '')
+  }
+  if (p.length > 1) return
+  bar(infoHold, j)
+  setText($('line'), [j.status === 'running' ? '' : word(j), j.status === 'done' ? size(j.total) : amount(j), j.speed ? size(j.speed) + '/s' : '', left(j.eta), j.live > 1 ? `${j.live} ${j.kind === 'torrent' ? 'peers' : 'connections'}` : '', j.res && j.kind === 'video' && j.opts.mode === 'video' ? resName(j.res) : '', j.duration ? 'length ' + clock(j.duration) : ''].filter(Boolean).join(', ') || word(j))
+}
+function paint() {
+  if (!S) return
+  for (const id of sel) if (!S.jobs.some(j => j.id === id)) sel.delete(id)
+  const val = j => sort[0] === 'pct' ? pctOf(j) : sort[0] === 'title' ? j.title.toLowerCase() : j[sort[0]] || 0
+  shown = S.jobs.filter(inView(view)).sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * sort[1] })
+  const list = $('list')
+  for (const [id, r] of rows) if (!shown.some(j => j.id === id)) { r.tr.remove(); rows.delete(id) }
+  shown.forEach((j, i) => { let r = rows.get(j.id); if (!r) rows.set(j.id, r = row(j.id)); if (list.children[i] !== r.tr) list.insertBefore(r.tr, list.children[i] || null); paintRow(r, j) })
+  // headings
+  const hk = sort.join()
+  if ($('head').dataset.key !== hk) {
+    $('head').dataset.key = hk
+    $('head').replaceChildren(el('th', {}, el('input', { type: 'checkbox', id: 'allbox', 'aria-label': 'Select all', onclick: e => { shown.forEach(j => e.target.checked ? sel.add(j.id) : sel.delete(j.id)); paint() } })),
+      ...COLS.map(([k, t, c]) => el('th', { class: c, 'aria-sort': sort[0] === k ? (sort[1] > 0 ? 'ascending' : 'descending') : 'none' }, el('button', { onclick: () => { sort = [k, sort[0] === k ? -sort[1] : k === 'title' ? 1 : -1]; paint() } }, t + (sort[0] === k ? (sort[1] > 0 ? ' ▲' : ' ▼') : '')))))
+  }
+  $('allbox').checked = shown.length > 0 && shown.every(j => sel.has(j.id))
+  // sidebar
+  const run = S.jobs.filter(j => j.status === 'running'), sum = run.reduce((a, j) => a + (j.speed || 0), 0)
+  const n = k => S.jobs.filter(inView(k)).length, types = ['Video', 'Music', 'Pictures', 'Documents', 'Archives', 'Programs', 'Torrents', 'Other'].filter(k => k === view || k === 'Video' || k === 'Music' || k === 'Documents' || n(k))
+  const sk = view + [...Object.keys(VIEWS), ...types].map(k => k + n(k)).join()
+  if ($('side').dataset.key !== sk) {
+    $('side').dataset.key = sk
+    const b = (k, t) => el('button', { 'aria-current': String(view === k), onclick: () => { view = k; sel.clear(); $('scroll').scrollTop = 0; paint() } }, icon(k), el('span', {}, t), el('b', {}, String(n(k) || '')))
+    $('side').replaceChildren(...Object.entries(VIEWS).map(([k, [t]]) => b(k, t)), el('hr'), ...types.map(k => b(k, k)), el('div', { class: 'rate', id: 'rate' }))
+  }
+  $('rate').replaceChildren(el('b', {}, run.length ? size(sum) + '/s' : 'Idle'), S.free ? `${size(S.free)} free on disk` : '')
+  // empty view
+  $('table').hidden = !shown.length; $('empty').hidden = shown.length > 0
+  const ek = S.jobs.length ? view : 'none'
+  if (!shown.length && $('empty').dataset.key !== ek) {
+    $('empty').dataset.key = ek
+    $('empty').replaceChildren(...(ek === 'none' ? [el('h2', {}, 'Nothing downloading yet'), el('p', {}, 'Copy the link of a video, song, playlist or file and press Ctrl+V or ⌘V here. YouTube, Instagram, TikTok, Facebook and well over a thousand other sites are supported.'), el('p', {}, 'Save only what is yours or what you have permission to keep.'), el('button', { class: 'main', onclick: openAdd }, 'Add link')] : [el('h2', {}, 'Nothing here'), el('p', {}, 'No download in your list belongs to this category.')]))
+  }
+  // toolbar
+  const p = picked()
+  $('t-start').disabled = !p.some(CAN.start); $('t-pause').disabled = !p.some(CAN.pause); $('t-remove').disabled = !p.length
+  $('t-open').disabled = $('t-folder').disabled = !(p.length === 1 && CAN.open(p[0]))
+  $('t-startall').disabled = !S.jobs.some(j => ['paused', 'error'].includes(j.status)); $('t-pauseall').disabled = !S.jobs.some(CAN.pause); $('t-clear').disabled = !S.jobs.some(CAN.open)
+  paintInfo()
+  const all = run.reduce((a, j) => a + (j.total || 0), 0)
+  document.title = run.length && all ? `${Math.floor(run.reduce((a, j) => a + (j.done || 0), 0) / all * 100)}% Haul` : 'Haul'
+  const e = S.engine
+  $('engine').textContent = e.busy ? e.busy + '. This can take a minute.' : `${e.message ? e.message + ' ' : ''}Haul ${S.version} with the download engine yt-dlp ${e.version}.` + (S.ffmpeg ? '' : ' FFmpeg is missing, so high qualities and MP3 will not work.')
+  $('update').disabled = !!e.busy; $('torrents').disabled = !!e.busy || e.torrents; $('torrents').textContent = e.torrents ? 'Torrents are on' : 'Turn on torrents'
+  if (wasDone && S.settings.notify && window.Notification?.permission === 'granted') for (const j of S.jobs) if (j.status === 'done' && !wasDone.has(j.id)) new Notification('Download finished', { body: j.title })
+  wasDone = new Set(S.jobs.filter(j => j.status === 'done').map(j => j.id))
+}
+function openAdd() { if (!$('add').open) $('add').showModal(); $('links').focus() }
+$('t-add').onclick = openAdd
+$('closeAdd').onclick = () => $('add').close()
+$('add').onclick = e => { if (e.target === $('add')) $('add').close() }
+$('t-start').onclick = () => each('resume', CAN.start)()
+$('t-pause').onclick = () => each('pause', CAN.pause)()
+$('t-remove').onclick = () => { const p = picked(), n = p.filter(j => j.status !== 'done').length; if (!n || confirm(n === 1 ? 'Remove this download? It is not finished yet.' : `Remove these downloads? ${n} are not finished yet.`)) each('remove', () => true)() }
+$('t-open').onclick = () => job(picked()[0].id, 'open')()
+$('t-folder').onclick = () => job(picked()[0].id, 'reveal')()
+addEventListener('click', e => { if (!$('menu').contains(e.target)) $('menu').hidden = true })
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') $('menu').hidden = true
+  if (!$('menu').hidden && ['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); const k = [...$('menu').children], i = k.indexOf(document.activeElement); return k.at((i + (e.key === 'ArrowDown' ? 1 : -1)) % k.length).focus() }
+  if (document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && e.target.type !== 'checkbox') return
+  if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size) $('t-remove').click()
+  if ((e.ctrlKey || e.metaKey) && e.key === 'a') { e.preventDefault(); shown.forEach(j => sel.add(j.id)); paint() }
+  if (['ArrowDown', 'ArrowUp'].includes(e.key) && shown.length && e.target.tagName !== 'BUTTON') { e.preventDefault(); const i = shown.findIndex(j => j.id === anchor), j = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]; sel.clear(); sel.add(j.id); anchor = j.id; paint(); rows.get(j.id).tr.scrollIntoView({ block: 'nearest' }) }
+})
+let lost = false
+async function refresh() {
+  try { const first = !S; S = await api('state'); lost = false; if (first) boot(); paint() }
+  catch (e) { if (!lost) toast(e.message); lost = true }
+}
+async function copy(t) { try { await navigator.clipboard.writeText(t); toast('Copied') } catch { toast('The browser did not allow copying.') } }
+
+/* settings */
+function fill() {
+  const s = S.settings
+  document.querySelectorAll('[data-set]').forEach(i => { if (i === document.activeElement && i.type !== 'checkbox') return; i.type === 'checkbox' ? i.checked = s[i.dataset.set] : i.value = s[i.dataset.set] })
+  s.theme ? document.documentElement.dataset.theme = s.theme : delete document.documentElement.dataset.theme
+  const L = [0, .5, 1, 2, 5, 10, 25, 50], cur = s.limit / 1e6
+  if (!L.includes(cur)) L.push(cur)
+  $('limit').replaceChildren(...L.sort((a, b) => a - b).map(m => el('option', { value: m * 1e6 }, m ? `Up to ${m} MB/s` : 'Full speed')), el('option', { value: 'x' }, 'Other limit'))
+  $('limit').value = String(s.limit)
+  $('cookieHint').textContent = !s.browser || s.browser === 'firefox' ? '' : s.browser === 'safari' ? 'Safari needs “Full Disk Access” for ' + (S.packaged ? 'Haul' : 'Terminal') + ' in System Settings, Privacy & Security.' : S.os === 'win' ? 'On Windows this browser usually blocks other programs from reading its sign-in. If it fails, use Firefox.' : 'Your Mac may ask for your password to allow this.'
+}
+const change = act(async patch => { S.settings = await api('settings', patch); fill() })
+function boot() {
+  fill()
+  document.querySelectorAll('[data-set]').forEach(i => i.addEventListener('change', async () => {
+    if (i.dataset.set === 'notify' && i.checked && !window.Notification) { i.checked = false; return toast('Notifications are not available in this window.') }
+    if (i.dataset.set === 'notify' && i.checked && await Notification.requestPermission() !== 'granted') { i.checked = false; return toast('The browser blocks notifications for Haul.') }
+    await change({ [i.dataset.set]: i.type === 'checkbox' ? i.checked : i.value }); fill()
+  }))
+  $('mark').href = `javascript:void window.open('${location.origin}/?add='+encodeURIComponent(location.href),'haul','width=960,height=720')`
+  const add = new URLSearchParams(location.search).get('add')
+  if (add) { history.replaceState(0, '', '/'); $('links').value = linksIn(add)[0] || ''; grow(); openAdd() }  // a website could open this too, so it waits for your click
+}
+$('mark').onclick = e => { e.preventDefault(); toast('Drag this button to your bookmarks bar.') }
+$('limit').onchange = () => { let v = $('limit').value; if (v === 'x') { v = prompt('Most MB per second for everything together', '3'); if (v === null) return fill(); v = parseFloat(v.replace(',', '.')) * 1e6 || 0 } change({ limit: Math.round(v) }) }
+$('t-settings').onclick = () => $('settings').showModal()
+$('closeSettings').onclick = () => $('settings').close()
+$('settings').onclick = e => { if (e.target === $('settings')) $('settings').close() }
+$('pick').onclick = act(async () => { const r = await api('pick-folder', {}); if (r.folder) change({ folder: r.folder }) })
+$('update').onclick = act(async () => { await api('update', {}); refresh() })
+$('torrents').onclick = act(async () => { await api('torrents', {}); refresh() })
+$('quit').onclick = act(async () => { const busy = S.jobs.some(j => ['running', 'processing'].includes(j.status)); if (busy && !confirm('Quit now? Running downloads carry on the next time you start Haul.')) return; await api('quit', {}); clearInterval(timer); document.body.replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/3' }, el('h2', {}, 'Haul is closed'), el('p', {}, 'You can close this window.'))) })
+$('t-pauseall').onclick = act(async () => { await api('all', { action: 'pause' }); refresh() })
+$('t-startall').onclick = act(async () => { await api('all', { action: 'resume' }); refresh() })
+$('t-clear').onclick = act(async () => { await api('all', { action: 'clear' }); refresh() })
+
+/* getting links in */
+$('look').onclick = () => look()
+$('links').oninput = grow
+$('links').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); look() } }
+$('links').addEventListener('paste', e => { const t = e.clipboardData.getData('text'); if (!$('links').value.trim() && linksIn(t).length) { e.preventDefault(); take(t) } })
+function take(t) { openAdd(); lastClip = t; $('links').value = linksIn(t).join('\n'); grow(); look() }
+$('paste').onclick = async () => { try { const t = await navigator.clipboard.readText(); linksIn(t).length ? take(t) : toast('There is no link on the clipboard.') } catch { $('links').focus(); toast(`Press ${S?.os === 'mac' ? '⌘' : 'Ctrl+'}V to paste.`) } }
+document.addEventListener('paste', e => { if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return; const t = e.clipboardData.getData('text'); if (linksIn(t).length) take(t) })
+addEventListener('focus', async () => { if (!S?.settings.clipboard || found || $('links').value) return; try { const t = await navigator.clipboard.readText(); if (t !== lastClip && linksIn(t).length && !S.jobs.some(j => j.url === linksIn(t)[0])) take(t) } catch {} })
+addEventListener('dragover', e => { e.preventDefault(); openAdd(); $('drop').classList.add('over') })
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').classList.remove('over') })
+addEventListener('drop', act(async e => {
+  e.preventDefault(); $('drop').classList.remove('over')
+  const file = e.dataTransfer.files[0]
+  if (file && /\.torrent$/i.test(file.name)) { if (!S.engine.torrents) throw new Error('Turn on torrents in Settings first.'); await api('torrent-file', file, { 'X-Name': encodeURIComponent(file.name.replace(/\.torrent$/i, '')) }); return refresh() }
+  const t = file ? await file.text() : e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text')
+  linksIn(t).length ? take(t) : toast('There is no link in that.')
+}))
+refresh(); const timer = setInterval(refresh, 700)
+</script>
+</body>
+</html>

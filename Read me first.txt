@@ -1,0 +1,43 @@
+HAUL: video and file downloader for Windows and Mac
+
+
+START ON WINDOWS (Windows 10 or 11, 64-bit)
+1. Right-click the ZIP, choose "Extract All".
+2. Open the new folder and double-click "Start on Windows".
+3. If a blue window says "Windows protected your PC", click "More info",
+   then "Run anyway". It appears because the app has no paid certificate.
+
+START ON A MAC
+1. Double-click the ZIP to unpack it.
+2. Double-click "Start on Mac". macOS blocks it the first time. Click "Done".
+3. Open System Settings, Privacy & Security, scroll down to Security,
+   click "Open Anyway" and confirm.
+4. If macOS asks whether Terminal may use your Downloads folder, allow it.
+
+The first start downloads about 200 MB and takes a few minutes.
+After that Haul opens in seconds.
+
+
+USE IT
+Copy a link, press Ctrl+V (Mac: Cmd+V) in Haul, choose the quality, click Download.
+Several links at once work too. Files go to Downloads/Haul.
+Closing the window does not stop downloads. "Quit Haul" is in Settings.
+
+
+IF A SITE STOPS WORKING
+Settings, "Update now". Sites change often and the engine is fixed quickly.
+If a site only shows a video when you are signed in: sign in with Firefox,
+then choose Firefox in Haul's settings under Sign-in.
+
+
+REMOVE IT
+Quit Haul, then delete this folder and:
+  Windows: %LOCALAPPDATA%\Haul
+  Mac:     ~/Library/Application Support/Haul
+
+
+Download only what is yours or what you have permission to keep.
+Copy-protected (DRM) video from streaming services cannot be downloaded.
+
+Haul builds on yt-dlp, FFmpeg, Deno, curl_cffi and uv. Torrents, if you turn
+them on, use libtorrent. These are free programs by their own authors.

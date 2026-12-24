@@ -1,0 +1,77 @@
+# Builds the Mac app and the Windows installer, and tests both.
+# Push a tag such as v1.0.1 (matching app/VERSION) to publish a release.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: false}
+      - name: Build for Apple silicon
+        run: mac/build.sh arm64
+      - name: Test the app's engine
+        run: python3 tests/run.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --packaged
+      - name: Open the app like a user would
+        run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
+      - name: Build for Intel
+        run: mac/build.sh x86_64
+      - name: Check that the seal is unbroken
+        run: codesign --verify --strict build/arm64/Haul.app && codesign --verify --strict build/x86_64/Haul.app
+      - uses: actions/upload-artifact@v4
+        with: {name: mac, path: dist/*.dmg, compression-level: 0}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: mac-picture, path: shots, if-no-files-found: ignore}
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: false}
+      - name: Build
+        shell: pwsh
+        run: windows/build.ps1
+      - name: Install it like a user would
+        shell: pwsh
+        run: |
+          Start-Process dist\Haul-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\Haul"
+          if (-not (Test-Path "$dir\app\app.py")) { throw 'Not installed' }
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\Haul.lnk")) { throw 'No Start menu entry' }
+          "HAUL_DIR=$dir" >> $env:GITHUB_ENV
+      - name: Test the installed app
+        shell: pwsh
+        env: {PYTHONUTF8: '1'}
+        run: python tests\run.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --packaged
+      - uses: actions/upload-artifact@v4
+        with: {name: windows, path: dist/*.exe, compression-level: 0}
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: files, pattern: '{mac,windows}', merge-multiple: true}
+      - name: Publish
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          test "v$(cat app/VERSION)" = "$GITHUB_REF_NAME"
+          (cd files && sha256sum *) > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" files/* SHA256SUMS.txt --title "Haul $(cat app/VERSION)" --notes-file .github/release-notes.md
