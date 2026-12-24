@@ -25,6 +25,8 @@ B = 'http://127.0.0.1:8099'
 (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False, 'connections': 16}))
 ENV = {**os.environ, 'HAUL_DATA': str(DATA), 'HAUL_NO_WINDOW': '1', 'HAUL_OWN_FFMPEG': '1', 'NO_PROXY': '127.0.0.1',
        'no_proxy': '127.0.0.1', 'PYTHONDONTWRITEBYTECODE': '1'}
+if os.name != 'nt':
+    ENV['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'  # like an app started from the Dock: no other FFmpeg around
 failed = []
 open_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 

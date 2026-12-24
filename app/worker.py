@@ -920,6 +920,8 @@ def main():
     sys.stdin.reconfigure(encoding='utf-8')
     spec = json.loads(sys.stdin.readline())
     CONNECTIONS = int(spec['settings'].get('connections') or 16)
+    if spec.get('ffmpeg'):  # yt-dlp ignores ffmpeg_location when it cuts out a part, but it does search PATH
+        os.environ['PATH'] = os.path.dirname(spec['ffmpeg']) + os.pathsep + os.environ.get('PATH', '')
     LIMIT.set(spec.get('rate'))
     threading.Thread(target=listen, daemon=True).start()
     code = 0
