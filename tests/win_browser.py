@@ -65,20 +65,18 @@ with sync_playwright() as p:
     bad = browser_site.judge(text)
     for f in (data / 'browser' / 'steps.txt', data / 'browser' / 'errors.txt', data / 'haul.log'):
         if f.exists():
-            print('--', f.name, f.read_text(errors='replace')[-3000:])
+            print('--', f.name, f.read_text(errors='replace')[-900:])
     if bad:
         print(subprocess.run(['powershell', '-Command', "Get-CimInstance Win32_Process | ? Name -match 'webview|HaulBrowser' | % { $_.Name + ' ' + $_.ProcessId + ' ' + $_.CommandLine.Substring(0, [Math]::Min(420, $_.CommandLine.Length)) }"], capture_output=True, text=True).stdout[:6000])
-        try:
-            from PIL import ImageGrab
-            ImageGrab.grab().save(shots / 'windows-screen.png')
-        except Exception as e:
-            print('No picture of the screen:', e)
         print('-- pages', urllib.request.urlopen(f'http://127.0.0.1:{door("pages")}/json').read().decode()[:2000])
         print('-- tabs', bar.evaluate('JSON.stringify(tabs)'))
     bar.screenshot(path=str(shots / 'windows-bar.png'))
     try:
         from PIL import ImageGrab
-        ImageGrab.grab().save(shots / 'windows-screen.png')
+        im = ImageGrab.grab().convert('RGB')
+        im.thumbnail((1100, 900))
+        im.save(shots / 'screen.jpg', quality=62)
+        browser_site.picture(shots / 'screen.jpg', 'windows')
     except Exception as e:
         print('No picture of the screen:', e)
     pages = p.chromium.connect_over_cdp(f'http://127.0.0.1:{door("pages")}')

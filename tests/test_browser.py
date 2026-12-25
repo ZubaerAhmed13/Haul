@@ -217,7 +217,7 @@ try:
     while (b := c.recv(4096)): n += len(b)
 except OSError: pass
 print("CUT", time.time() - t < 0.5, n)
-c, a = line({port}); print("CLOSED", a.startswith(b"HTTP/1.1 502"))
+c, a = line({port}); print("CLOSED", a.startswith(b"HTTP/1.1 599"))
 h.vpn = "127.0.0.2"; g.changed(); time.sleep(.2)
 c, a = line({port}); print("BACK", b"200" in a)
 '''

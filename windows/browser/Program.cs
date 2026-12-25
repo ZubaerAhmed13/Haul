@@ -272,7 +272,8 @@ sealed class Window : Form
         core.DocumentTitleChanged += (_, _) => Page(t, null);
         core.NavigationCompleted += (_, e) =>
         {
-            if (!e.IsSuccess && e.HttpStatusCode == 0 && !t.Fetching && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && e.WebErrorStatus != CoreWebView2WebErrorStatus.ConnectionAborted)
+            if (e.HttpStatusCode == 599) Tell(new { ev = "fail", tab = t.Id, text = "The site did not answer. Check the address for typing mistakes, and your connection." });
+            else if (!e.IsSuccess && e.HttpStatusCode == 0 && !t.Fetching && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && e.WebErrorStatus != CoreWebView2WebErrorStatus.ConnectionAborted)
                 Tell(new { ev = "fail", tab = t.Id, text = Why(e.WebErrorStatus) });
             else Page(t, false);
         };

@@ -27,6 +27,6 @@ try {
   await api('settings', { vpn_only: true }); note('stopped', !!await until(() => S.allowed === false)); await wait(500); note('t1', Date.now())
   const seen = await (async () => { native({ do: 'reload', tab: cur.id }); await wait(2500); return document.getElementById('page').innerText })(); note('blocked', seen)
   note('t2', Date.now()); await api('settings', { vpn_only: false }); note('back', !!await until(() => S.allowed && /^Calls/.test(cur.title)))
-  go(cur, '%SITE%/'); await wait(2500)
+  sideHide(); go(cur, '%SITE%/'); await until(() => cur.found.length >= 2); grab(cur.found.find(f => f.kind === 'm3u8')); await wait(5000)
 } catch (e) { note('error', String(e && e.stack || e)) }
 return JSON.stringify(out)

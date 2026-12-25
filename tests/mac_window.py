@@ -32,6 +32,11 @@ assert found.exists(), 'The browser test gave no answer'
 if found.with_suffix('.png').exists():
     (shot.parent / 'mac-browser.png').write_bytes(found.with_suffix('.png').read_bytes())
 bad = browser_site.judge(found.read_text())
+subprocess.run(['screencapture', '-x', str(shot.parent / 'screen.png')])
+subprocess.run(['sips', '-Z', '1100', '-s', 'format', 'jpeg', '-s', 'formatOptions', '55', str(shot.parent / 'screen.png'), '--out', str(shot.parent / 'screen.jpg')], capture_output=True)
+for name in ('screen.jpg',):
+    if (shot.parent / name).exists():
+        browser_site.picture(shot.parent / name, 'mac')
 assert not bad, bad
 info = json.loads((data / 'port.json').read_text())
 port = info['port']

@@ -171,7 +171,7 @@ function paint() {
   const n = cur ? list(cur).length : 0
   $('get').disabled = !cur?.url; $('get').replaceChildren(icon('get'), 'Download', ...(n ? [el('b', {}, String(n))] : []))
   $('loads').setAttribute('aria-pressed', String(side === 'loads')); $('more').setAttribute('aria-pressed', String(side === 'more'))
-  document.title = (cur?.title || 'New tab') + ' - Haul'; native({ do: 'title', text: document.title })
+  const name = (cur?.title || 'New tab') + ' - Haul'; if (document.title !== name) { document.title = name; native({ do: 'title', text: name }) }
   drawPage()
 }
 let pageKey = ''

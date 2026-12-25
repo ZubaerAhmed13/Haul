@@ -100,7 +100,8 @@ class Gate:
                 far_reader, far = await asyncio.wait_for(self.dial(host, port), 30)
             except (OSError, Refused, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as e:
                 print('Gate:', type(e).__name__, file=sys.stderr)  # never which site
-                writer.write(b'HTTP/1.1 502 Not reachable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+                # 599 is a number that no website uses, so the browser knows that this is no page.
+                writer.write(b'HTTP/1.1 599 Not reachable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
                 return await writer.drain()
             self.open |= {writer, far}
             if self.line != self.now():
