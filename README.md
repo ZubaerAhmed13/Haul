@@ -47,6 +47,8 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 - Archives are checked before unpacking, and updates are checked against the fingerprint GitHub publishes.
 - `tests/test_security.py` attacks a running Haul in all these ways.
 
+On Android, while "Only through my VPN" is on, the built-in browser has no connection of its own: everything goes through a gate inside Haul that can only send from the VPN's address (`android/.../Gate.kt`). `tests/android_phone.py` switches a VPN off eight times while pages load and checks that nothing reaches the website. For protection of the whole phone, also use Android's own "Block connections without VPN".
+
 On Android, the built-in browser tells every website the neutral name `app.hl.browser`; Android offers no way to switch that off. Downloads themselves do not carry it.
 
 What no app can do: make you invisible. A site where you sign in knows your account, a VPN company sees your connection, and your provider can see that you use a VPN or Tor. The app is not registered with Apple, Microsoft or Google and has not been audited by anyone else.
