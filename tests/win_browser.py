@@ -60,6 +60,7 @@ with sync_playwright() as p:
         listed = urllib.request.urlopen(f'http://127.0.0.1:{door("shell")}/json').read().decode()
         raise SystemExit(f'The bar did not open: {shown} {listed}')
     bar.wait_for_selector('#tiles button', timeout=30000)
+    print('bridge', bar.evaluate('[typeof window.webkit, typeof window.chrome, typeof window.chrome?.webview, typeof window.chrome?.webview?.postMessage, Object.keys(window.chrome || {}).join(), location.href]'))
     text = bar.evaluate('async () => {' + browser_site.script + '}')
     bad = browser_site.judge(text)
     for f in (data / 'browser' / 'steps.txt', data / 'browser' / 'errors.txt', data / 'haul.log'):

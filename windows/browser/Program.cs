@@ -136,6 +136,7 @@ sealed class Window : Form
         core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
         core.WebMessageReceived += async (_, e) =>
         {
+            Step("message from " + e.Source + " " + e.WebMessageAsJson);
             if (!Mine(e.Source)) return;
             try { await Do(Json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson)); }
             catch (Exception x) { Note(x); }
@@ -143,6 +144,8 @@ sealed class Window : Form
         var site = Get(start, "site");
         core.Navigate($"{origin}/browser#ticket={Uri.EscapeDataString((string)start["ticket"])}" + (site == "" ? "" : "&site=" + Uri.EscapeDataString(site)));
         shell.Focus();
+        Step("begun");
+        core.NavigationCompleted += (_, e) => Step($"bar {e.IsSuccess} {e.WebErrorStatus} messages {core.Settings.IsWebMessageEnabled}");
     }
 
     /// <summary>What went wrong, and where in this program. Never which page.</summary>
