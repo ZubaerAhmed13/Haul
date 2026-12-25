@@ -74,6 +74,8 @@ class BrowserActivity : Activity() {
         var title = "New tab"
         var url = ""
         val found = LinkedHashMap<String, Found>()
+        /** The list was already emptied for the page that is just starting. */
+        @Volatile var emptied = false
         var desktop = false
         /** From the last time, loaded only when you open this tab. */
         var asleep = ""
@@ -364,6 +366,11 @@ class BrowserActivity : Activity() {
             val u = request.url
             if (u.scheme != "http" && u.scheme != "https") return null
             if (!Engine.mayLoad()) return empty
+            // Emptied here and not only when the page "starts": Android reports that late, after the first videos.
+            if (request.isForMainFrame) {
+                synchronized(t.found) { t.found.clear() }
+                t.emptied = true
+            }
             if (blockAds && !request.isForMainFrame && isAd(u.host ?: "")) return empty
             val kind = kindOf(u)
             val streamed = request.requestHeaders.keys.any { it.equals("Range", true) }
@@ -395,7 +402,8 @@ class BrowserActivity : Activity() {
 
         override fun onPageStarted(view: WebView, url: String, icon: Bitmap?) {
             if (!url.startsWith("http")) return
-            synchronized(t.found) { t.found.clear() }
+            if (!t.emptied) synchronized(t.found) { t.found.clear() }
+            t.emptied = false
             t.url = url
             if (t === tab) paint()
         }

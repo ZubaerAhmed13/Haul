@@ -327,6 +327,11 @@ try:
     check('websites are not told who you are or that this is Haul', head and not re.search('haul|zubaer', json.dumps(head), re.I) and '; wv' not in head.get('User-Agent', ''), head)
     title = window('document.title', '/page')
     check('no video calls that could tell your real address', title == 'Calls: undefined', title)
+    for n in range(3):  # the button must not depend on luck
+        seen.clear()
+        window('location.reload()', '/page')
+        time.sleep(5)
+        check(f'the button is there after loading again ({n + 1})', any((x.get('text') or '') == 'Download (2)' for x in screen()), [x.get('text') for x in screen()])
     check('finds the sound and the stream', tap(r'Download \(2\)'))
     time.sleep(2)
     shot('7-found')
