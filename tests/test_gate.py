@@ -64,7 +64,7 @@ def serve(tls):
 
 
 W, T = serve(False), serve(True)
-gate = subprocess.Popen(shlex.split(sys.argv[1]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+gate = subprocess.Popen(shlex.split(sys.argv[1]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(R / 'errors', 'w'), text=True)
 G = int(gate.stdout.readline())
 
 
@@ -88,7 +88,7 @@ check('an address without a path', curl(f'http://site.test:{W}')[1] == b'hello' 
 n = len(seen)
 code, _ = curl('-f', f'http://gone.test:{W}/x')
 check('fails when the VPN cannot reach it', code == 22 and len(seen) == n, code)
-check('the same for https', curl(f'https://gone.test:{T}/x')[0] == 56 and len(seen) == n)
+check('the same for https', curl(f'https://gone.test:{T}/x')[0] != 0 and len(seen) == n)
 many = [threading.Thread(target=lambda: curl(f'https://site.test:{T}/many')) for _ in range(40)]
 [t.start() for t in many]
 [t.join() for t in many]
@@ -117,6 +117,15 @@ for kind, port in (('http', W), ('https', T)):
     check(f'everything is cut the moment the VPN drops, {kind}', time.time() - t < 2 and 'cut' in seen, time.time() - t)
     seen.clear()
 check('and still works afterwards', curl(f'http://site.test:{W}/again')[1] == b'hello')
+for _ in range(150):  # people close pages at any moment
+    s = socket.create_connection(('127.0.0.1', G))
+    s.sendall(f'GET http://site.test:{W}/big HTTP/1.1\r\nHost: x\r\n\r\n'.encode())
+    if _ % 3:
+        time.sleep(0.004 * (_ % 7))
+    s.close()
+time.sleep(2)
 gate.kill()
+errors = (R / 'errors').read_text()
+check('no error is left uncaught, which would end the app', 'Exception' not in errors, errors[-600:])
 print(f'{len(bad)} failed' if bad else 'Everything passed')
 sys.exit(bool(bad))

@@ -26,7 +26,7 @@ class Gate(private val dial: (host: String, port: Int) -> Socket) {
     init {
         workers.execute {
             while (true) {
-                val s = try { door.accept() } catch (_: IOException) { if (door.isClosed) break else continue }
+                val s = try { door.accept() } catch (_: Exception) { if (door.isClosed) break else continue }
                 workers.execute { serve(s) }
             }
         }
@@ -37,7 +37,7 @@ class Gate(private val dial: (host: String, port: Int) -> Socket) {
 
     private fun shut(s: Socket) {
         open.remove(s)
-        try { s.close() } catch (_: IOException) {}
+        try { s.close() } catch (_: Exception) {}
     }
 
     private fun serve(inside: Socket) {
@@ -69,13 +69,15 @@ class Gate(private val dial: (host: String, port: Int) -> Socket) {
             val back = inside.getOutputStream()
             if (method == "CONNECT") back.write("HTTP/1.1 200 OK\r\n\r\n".toByteArray()) else far.getOutputStream().write(first)
             inside.soTimeout = 0
+            val out = far.getOutputStream()
+            val answer = far.getInputStream()
             workers.execute {
-                pump(input, far.getOutputStream())
-                try { far.shutdownOutput() } catch (_: IOException) {}
+                pump(input, out)
+                try { far.shutdownOutput() } catch (_: Exception) {}
             }
-            pump(far.getInputStream(), back)
+            pump(answer, back)
         } catch (_: Exception) {
-            if (outside == null) try { inside.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()) } catch (_: IOException) {}
+            if (outside == null) try { inside.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()) } catch (_: Exception) {}
         } finally {
             shut(inside)
             outside?.let(::shut)
@@ -102,7 +104,7 @@ class Gate(private val dial: (host: String, port: Int) -> Socket) {
                 if (n < 0) break
                 to.write(buffer, 0, n)
             }
-        } catch (_: IOException) {}
+        } catch (_: Exception) {}  // either side can close at any moment
     }
 
     private companion object {
