@@ -84,7 +84,7 @@ sealed class Window : Form
         Load += async (_, _) =>
         {
             try { await Begin(); }
-            catch (Exception e) { MessageBox.Show("Haul's browser could not start: " + e.Message, "Haul"); Close(); }
+            catch (Exception e) { Note(e); MessageBox.Show("Haul's browser could not start: " + e.Message, "Haul"); Close(); }
         };
         new Thread(() =>
         {
@@ -137,11 +137,17 @@ sealed class Window : Form
         {
             if (!Mine(e.Source)) return;
             try { await Do(Json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson)); }
-            catch (Exception x) { Trace.WriteLine(x); }
+            catch (Exception x) { Note(x); }
         };
         var site = Get(start, "site");
         core.Navigate($"{origin}/browser#ticket={Uri.EscapeDataString((string)start["ticket"])}" + (site == "" ? "" : "&site=" + Uri.EscapeDataString(site)));
         shell.Focus();
+    }
+
+    /// <summary>What went wrong, and where in this program. Never which page.</summary>
+    void Note(Exception x)
+    {
+        try { File.AppendAllText(Path.Combine(data, "errors.txt"), $"{DateTime.Now:s} {x.GetType().Name} {x.HResult:x}\r\n{x.StackTrace}\r\n"); } catch (Exception) { }
     }
 
     bool Mine(string uri) => uri == origin || uri.StartsWith(origin + "/", StringComparison.Ordinal);
@@ -210,6 +216,7 @@ sealed class Window : Form
         var o = pages!.CreateCoreWebView2ControllerOptions();
         o.ProfileName = t.Private ? "private" : "pages";
         o.IsInPrivateModeEnabled = t.Private;
+        _ = t.View.Handle;  // a tab that is not visible yet has no window of its own, and would wait for one for ever
         await t.View.EnsureCoreWebView2Async(pages, o);
         var core = t.View.CoreWebView2;
         var s = core.Settings;

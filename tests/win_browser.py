@@ -62,6 +62,12 @@ with sync_playwright() as p:
     bar.wait_for_selector('#tiles button', timeout=30000)
     text = bar.evaluate('async () => {' + browser_site.script + '}')
     bad = browser_site.judge(text)
+    for f in (data / 'browser' / 'errors.txt', data / 'haul.log'):
+        if f.exists():
+            print('--', f.name, f.read_text(errors='replace')[-3000:])
+    if bad:
+        print('-- pages', urllib.request.urlopen(f'http://127.0.0.1:{door("pages")}/json').read().decode()[:2000])
+        print('-- tabs', bar.evaluate('JSON.stringify(tabs)'))
     bar.screenshot(path=str(shots / 'windows-bar.png'))
     try:
         from PIL import ImageGrab

@@ -6,7 +6,7 @@ try {
   note('gated', !!S)
   go(cur, '%SITE%/')
   const t = cur
-  note('opened', !!await until(() => t.title === 'Page' && !t.loading)); note('title', t.title)
+  note('opened', !!await until(() => t.title === 'Page' && !t.loading)); note('title', t.title); if (!out.opened) throw new Error('The first page did not open: ' + JSON.stringify([t, S && S.allowed]))
   await until(() => t.found.length >= 2, 12); note('found', t.found.map(f => ({ kind: f.kind, ref: f.ref, url: f.url })))
   note('buttons', document.getElementById('get').textContent)
   note('cookies', (await cookies('%SITE%/')).map(c => c.name + '=' + c.value))

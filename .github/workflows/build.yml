@@ -76,6 +76,10 @@ jobs:
           if (-not (Test-Path 'HKCU:\Software\Classes\haul\shell\open\command')) { throw 'haul:// is not registered' }
           if (-not (Test-Path "$dir\app\extension\manifest.json")) { throw 'No browser extension' }
           "HAUL_DIR=$dir" >> $env:GITHUB_ENV
+      - name: Haul's browser
+        shell: pwsh
+        env: {PYTHONUTF8: '1'}
+        run: pip install -q playwright pillow; python tests\win_browser.py $env:HAUL_DIR shots
       - name: Test the installed app
         shell: pwsh
         env: {PYTHONUTF8: '1'}
@@ -93,10 +97,6 @@ jobs:
         shell: pwsh
         env: {PYTHONUTF8: '1'}
         run: python tests\test_browser.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --gate
-      - name: Haul's browser
-        shell: pwsh
-        env: {PYTHONUTF8: '1'}
-        run: pip install -q playwright pillow; python tests\win_browser.py $env:HAUL_DIR shots
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*.exe, compression-level: 0}
       - uses: actions/upload-artifact@v4
