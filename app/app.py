@@ -1286,7 +1286,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
-        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
+        if ('X-Bridge', '') in extra:  # Microsoft's window loses its connection to a page with the next header
+            extra = [x for x in extra if x[0] != 'X-Bridge']
+        else:
+            self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
@@ -1321,7 +1324,7 @@ class Handler(BaseHTTPRequestHandler):
             page = (HERE / 'browser.html').read_text(encoding='utf-8').replace('__NONCE__', nonce)
             page = page.replace('/*SITES*/', (sites / 'sites.js').read_text(encoding='utf-8') if sites else '')
             return self.reply(200, page.encode(), 'text/html; charset=utf-8',
-                              [('Content-Security-Policy', CSP.format(n=nonce) + "; frame-src 'self'"), ('Cache-Control', 'no-store')])
+                              [('Content-Security-Policy', CSP.format(n=nonce) + "; frame-src 'self'"), ('Cache-Control', 'no-store'), ('X-Bridge', '')])
         if path == '/':
             if re.match(r'(Chrome|Edge|Brave|Safari) 1\.[01]\.', self.headers.get('X-Haul-Extension') or ''):
                 # The extension of Haul 1.2 looks for its key here. It then replaces itself with the new one.

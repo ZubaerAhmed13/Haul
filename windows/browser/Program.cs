@@ -129,7 +129,7 @@ sealed class Window : Form
         pages = await Room("pages", $"--proxy-server=http://127.0.0.1:{gate} --proxy-bypass-list=<-loopback> --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
         var core = shell.CoreWebView2;
         core.Settings.AreDevToolsEnabled = core.Settings.AreDefaultContextMenusEnabled = core.Settings.IsStatusBarEnabled = false;
-        core.Settings.AreBrowserAcceleratorKeysEnabled = core.Settings.IsZoomControlEnabled = core.Settings.AreHostObjectsAllowed = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = core.Settings.IsZoomControlEnabled = false;
         core.NavigationStarting += (_, e) => e.Cancel = !Mine(e.Uri);
         core.FrameNavigationStarting += (_, e) => e.Cancel = !Mine(e.Uri);
         core.NewWindowRequested += (_, e) => e.Handled = true;
