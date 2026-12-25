@@ -48,8 +48,17 @@ def door(room):
 
 
 with sync_playwright() as p:
-    shell = p.chromium.connect_over_cdp(f'http://127.0.0.1:{door("shell")}')
-    bar = next(x for c in shell.contexts for x in c.pages if '/browser' in x.url)
+    for _ in range(30):
+        shell = p.chromium.connect_over_cdp(f'http://127.0.0.1:{door("shell")}')
+        bar = next((x for c in shell.contexts for x in c.pages if '/browser' in x.url), None)
+        if bar:
+            break
+        shown = [x.url for c in shell.contexts for x in c.pages]
+        shell.close()
+        time.sleep(1)
+    else:
+        listed = urllib.request.urlopen(f'http://127.0.0.1:{door("shell")}/json').read().decode()
+        raise SystemExit(f'The bar did not open: {shown} {listed}')
     bar.wait_for_selector('#tiles button', timeout=30000)
     text = bar.evaluate('async () => {' + browser_site.script + '}')
     bad = browser_site.judge(text)
