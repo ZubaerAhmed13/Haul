@@ -261,9 +261,8 @@ try:
     window("api('settings', {vpn_only: true})")
     time.sleep(3)
     sh(f'cmd appops set {PKG} ACTIVATE_VPN allow')
-    window("document.getElementById('b-browse').click()")
     dump = subprocess.Popen(['adb', 'shell', 'tcpdump -i any -n -tt -l "tcp port 8099" 2>&1'], stdout=open('/tmp/dump', 'w'))
-    mon = subprocess.Popen(['adb', 'shell', 'ip -ts monitor rule address 2>&1 | grep -E "tun0|10.99|fwmark 0x[0-9a-f]*6[5-9a-f]"'], stdout=open('/tmp/mon', 'w'))
+    mon = subprocess.Popen(['adb', 'shell', 'ip -ts monitor rule address route 2>&1'], stdout=open('/tmp/mon', 'w'))
     sh('logcat -c')
     # The comparison: a program of the shell, which has nothing to do with Haul.
     for n in range(10):
@@ -271,7 +270,10 @@ try:
         t = time.time() % 60
         sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn on')
         time.sleep(3)
-        other = subprocess.Popen(['adb', 'shell', f'curl -s -m 12 -A Other {B}/other{n}'], stdout=subprocess.DEVNULL)
+        if n == 0:
+            window("document.getElementById('b-browse').click()")
+            time.sleep(3)
+        other = subprocess.Popen(['adb', 'shell', f'(printf "GET /other{n} HTTP/1.0\\r\\n\\r\\n"; sleep 12) | nc -w 12 10.0.2.2 8099'], stdout=subprocess.DEVNULL)
         time.sleep(2 + n * 0.45)
         print('ROUND', n, 'on', f'{t:.2f}', 'off', f'{time.time() % 60:.3f}', 'phone', sh('date +%S.%N').strip()[:7], flush=True)
         sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn off')
@@ -281,7 +283,7 @@ try:
     print(sh('logcat -d -v time -s Haul:* | grep -E "DIAG|VPN"'))
     sh('pkill tcpdump; pkill ip')
     time.sleep(1)
-    print('DUMP'); print(open('/tmp/dump').read()[-14000:]); print('MON'); print(open('/tmp/mon').read()[-9000:])
+    print('DUMP'); print(open('/tmp/dump').read()[-60000:]); print('MON'); print(open('/tmp/mon').read()[-30000:])
 except Exception:
     import traceback
     traceback.print_exc()
