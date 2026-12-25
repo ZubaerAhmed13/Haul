@@ -190,7 +190,7 @@ ENV = {**clean, 'HAUL_DATA': str(DATA), 'HAUL_NO_WINDOW': '1', 'HAUL_TEST_TUNNEL
 STRACE = shutil.which('strace') if sys.platform == 'linux' else None  # Git for Windows has another program of that name
 trace = ROOT / 'trace'
 proc = subprocess.Popen([*([STRACE, '-f', '-qq', '-e', 'trace=connect,sendto,sendmmsg', '-o', str(trace)] if STRACE else []), PY, '-s', str(APP)],
-                        env=ENV, stderr=subprocess.DEVNULL)
+                        env=ENV, stderr=subprocess.DEVNULL, start_new_session=not WIN)
 for _ in range(100):
     time.sleep(0.2)
     if (DATA / 'port.json').exists():
@@ -410,7 +410,10 @@ finally:
     proc.terminate()
     time.sleep(1.5)
     if not WIN:
-        subprocess.run(['pkill', '-f', str(DATA)], capture_output=True)
+        try:
+            os.killpg(proc.pid, 9)  # strace does not pass on the request to end
+        except ProcessLookupError:
+            pass
     address(False)
 if STRACE:
     question = lambda text: [x for x in text.splitlines() if re.search(r'send(to|mmsg)\(', x) and re.search(r'site|unknown|other|rebind', x)
