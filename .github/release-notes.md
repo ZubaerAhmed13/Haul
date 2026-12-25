@@ -11,7 +11,13 @@
 
 **Android:** open the file on the phone. Android asks once whether your browser may install apps: allow it, then go back and tap Install. If Play Protect warns that it doesn't know the app, that is because it isn't from the Play Store.
 
-**1.4.1** is the same as 1.4.0, but with the files for all devices.
+**New in 1.5**
+- The Download button in your browser now lists every resolution with its size, and every single version. Also: sound only, only a part, language, subtitles, file name, start later
+- Pause, continue, cancel and show in folder, right there in the browser
+- A new browser in Haul for Mac, and for the first time for Windows: tabs, private tabs, bookmarks, history, search in the page, ad blocker, and the versions of a video next to the page
+- Android: the versions open on top of the page and you stay in the browser. Private tabs, a list of tabs, search in the page, suggestions while you type
+- With "Only through my VPN" or Tor, the browser on Windows and from macOS 14 on has no other way out
+- Sign in to sites in Haul on Windows too
 
 **New in 1.4**
 - Haul for Android 8 and newer: the same engine with a phone layout, a built-in browser with tabs that finds videos while you watch, ad blocking, Share to Haul, downloads in the background, torrents, and the same VPN and Tor protection

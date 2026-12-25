@@ -49,7 +49,7 @@ sealed class Window : Form
 {
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 50_000_000 };
     // Video calls in a page could tell your real address in spite of a VPN. A browser for downloading does not need them.
-    const string NoCalls = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}";
+    const string NoCalls = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {} try { delete window.chrome.webview; if (window.chrome.webview) Object.defineProperty(window.chrome, 'webview', { value: undefined }) } catch {}";
     readonly Dictionary<string, Tab> tabs = new Dictionary<string, Tab>();
     readonly WebView2 shell = new WebView2();
     readonly Dictionary<string, object> start;
