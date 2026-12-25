@@ -63,6 +63,9 @@ for name, seconds in (('film', 12), ('ad', 4)):
     ff('-i', f'{name}.mp4', '-c:v', 'libvpx', '-b:v', '900k', '-deadline', 'realtime', '-c:a', 'libvorbis', f'{name}.webm')
     ff('-i', f'{name}.mp4', '-c', 'copy', '-hls_time', '2', '-hls_list_size', '0', f'{name}-720.m3u8')
     (M / f'{name}.m3u8').write_text(f'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\n{name}-720.m3u8\n')
+ff('-i', 'film.mp4', '-vf', 'scale=320:180', '-c:a', 'copy', '-hls_time', '2', '-hls_list_size', '0', 'film-small.m3u8')
+(M / 'film.m3u8').write_text('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,FRAME-RATE=25,CODECS="avc1.64001e,mp4a.40.2"\nfilm-720.m3u8\n'
+                             '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,FRAME-RATE=25,CODECS="avc1.64001e,mp4a.40.2"\nfilm-small.m3u8\n')
 (M / 'locked.m3u8').write_text('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x",KEYFORMAT="com.apple.streamingkeydelivery"\n#EXTINF:12.0,\nx.ts\n')
 STYLE = '<style>body{margin:40px}video,iframe{width:640px;height:360px;border:0}.cover{position:absolute;width:640px;height:360px}</style>'
 BLOB = '''<div class="cover"></div><video muted autoplay loop></video><script>(async()=>{for (const u of %s) await (await fetch(u)).text();
@@ -217,6 +220,23 @@ with sync_playwright() as p:
     def length(path):
         return float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path], capture_output=True, text=True).stdout or 0)
 
+    def press(name, exact=True, role=None):
+        for _ in range(40):
+            node = next((n for n in cdp.send('Accessibility.getFullAXTree')['nodes'] if (n.get('name', {}).get('value') or '') and
+                         (n['name']['value'] == name if exact else re.search(name, n['name']['value'])) and n['role']['value'] in ([role] if role else ['button', 'radio', 'DisclosureTriangle'])), None)
+            if node:
+                break
+            page.wait_for_timeout(250)
+        if not node:
+            raise SystemExit(f'No {name!r} to press: {texts()}')
+        cdp.send('DOM.scrollIntoViewIfNeeded', {'backendNodeId': node['backendDOMNodeId']})
+        q = cdp.send('DOM.getBoxModel', {'backendNodeId': node['backendDOMNodeId']})['model']['content']
+        page.mouse.click((q[0] + q[2]) / 2, (q[1] + q[5]) / 2)
+
+    def height(path):
+        return int(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=height', '-of', 'csv=p=0', path], capture_output=True, text=True).stdout.strip() or 0)
+
+    worker.evaluate("chrome.storage.local.set({ ask: false })")  # first the quick way: one click takes the version chosen last
     page.goto(B + '/plain')
     click()
     check('says when Haul is closed', message('isn’t open', 12), texts())
@@ -243,6 +263,51 @@ with sync_playwright() as p:
     click()
     check('says when a video is copy-protected', message('copy-protected', 12) and len(jobs()) == before, texts())
 
+    # the panel: every version, and what else can be chosen
+    worker.evaluate("chrome.storage.local.set({ ask: true })")
+    page.goto(B + '/adverts')
+    click()
+    check('the panel shows the real versions', message('^180p', 20) and message('^360p', 1), texts())
+    check('and names the film', any('The film' in t for t in texts()), texts())
+    page.screenshot(path=str(ROOT / 'panel.png'))
+    press('^180p', exact=False, role='radio')
+    press('Download')
+    check('takes the resolution you choose', message('^Saved') and height(jobs()[0]['path']) == 180, (texts(), jobs()[0]))
+    check('and offers to show the file', message('^Show in folder$', 5), texts())
+    page.goto(B + '/adverts?2')
+    click()
+    message('^360p', 20)
+    press('All 2 versions')
+    check('all versions with their codec', message('H.264', 5), texts())
+    press('More options')
+    page.wait_for_timeout(300)
+    box = lambda name: next(n for n in cdp.send('Accessibility.getFullAXTree')['nodes'] if n['role']['value'] == 'textbox' and n.get('name', {}).get('value') == name)['backendDOMNodeId']
+    for name, text in (('0:30', '0:02'), ('1:45', '0:06')):
+        cdp.send('DOM.scrollIntoViewIfNeeded', {'backendNodeId': box(name)})
+        q = cdp.send('DOM.getBoxModel', {'backendNodeId': box(name)})['model']['content']
+        page.mouse.click((q[0] + q[2]) / 2, (q[1] + q[5]) / 2)
+        page.keyboard.type(text)
+    page.screenshot(path=str(ROOT / 'more.png'))
+    press('Download')
+    check('only a part of it', message('^Saved') and 3 < length(jobs()[0]['path']) < 5.5, (jobs()[0], length(jobs()[0]['path'])))
+    page.goto(B + '/adverts?3')
+    click()
+    message('^360p', 20)
+    press('Only sound')
+    press('Download')
+    check('only the sound', message('^Saved') and jobs()[0]['path'].endswith('.mp3'), jobs()[0])
+    page.goto(B + '/plain?panel')
+    click()
+    check('a single file says that there is one version', message('one version', 20), texts())
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(300)
+    check('Escape closes the panel', not message('one version', 0.5), texts())
+    page.goto(B + '/members')
+    click()
+    check('asks for the sign-in before the download', message('^Use my .* sign-in$', 25), texts())
+    page.screenshot(path=str(ROOT / 'panel-signin.png'))
+    worker.evaluate("chrome.storage.local.set({ ask: false, choice: { mode: 'video', res: 1080, audio: 'mp3', container: 'mp4', subs: '', sponsor: false } })")
+
     # From here on Haul waits for a VPN, so nothing contacts the real Instagram.
     haul.terminate()
     haul.wait(20)
@@ -264,11 +329,6 @@ with sync_playwright() as p:
     page.screenshot(path=str(ROOT / 'offer.png'))
     before = len(jobs())
 
-    def press(name):
-        node = next(n for n in cdp.send('Accessibility.getFullAXTree')['nodes'] if n.get('name', {}).get('value') == name and n['role']['value'] == 'button')
-        q = cdp.send('DOM.getBoxModel', {'backendNodeId': node['backendDOMNodeId']})['model']['content']
-        page.mouse.click((q[0] + q[2]) / 2, (q[1] + q[5]) / 2)
-
     press('Open Haul')
     boot()
     check('and carries on by itself', message('^Saved', 30) and len(jobs()) == before + 1, texts())
@@ -283,7 +343,7 @@ with sync_playwright() as p:
     click()
     if message('Use my .* sign-in', 25):
         page.screenshot(path=str(ROOT / 'signin.png'))
-        press(next(t for t in texts() if re.search('^Use my .* sign-in$', t)))
+        press('^Use my .* sign-in$', exact=False)
         check('uses the sign-in after one click', message('^Saved', 30), texts())
     else:
         page.screenshot(path=str(ROOT / 'signin.png'))
@@ -308,13 +368,25 @@ with sync_playwright() as p:
 
     pop = popup(B + '/adverts')
     text = pop.run('document.body.innerText')
-    check('popup offers the film', 'The film' in text and 'Length 0:12' in text, text)
-    check('popup lists the advert as an alternative', '1 more' in text, text)
+    check('popup offers the film', 'The film' in text and '0:12' in text, text)
+    check('popup lists the advert as an alternative', '2 videos on this page' in text, text)
     pop.shot(ROOT / 'popup.png')
-    pop.run("(() => { const s = document.querySelector('select'); s.value = 'mp3'; s.onchange(); document.getElementById('go').click() })()")
+
+    def tap(selector):
+        x, y = pop.run(f"(() => {{ const n = [...document.querySelectorAll('button')].find(b => b.textContent === '{selector}'); n.scrollIntoView(); const r = n.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] }})()")
+        for kind in ('mousePressed', 'mouseReleased'):
+            pop.send('Input.dispatchMouseEvent', type=kind, x=x, y=y, button='left', clickCount=1)
+        page.wait_for_timeout(400)
+
+    tap('Only sound')
+    tap('Download')
     page.wait_for_timeout(1500)
     j = jobs()[0]
     check('popup: only sound', j['opts']['mode'] == 'audio' and '/film.m3u8' in j['url'], j)
+    page.wait_for_timeout(1500)
+    tap('Cancel')
+    page.wait_for_timeout(800)
+    check('popup: cancel', not any(x['id'] == j['id'] for x in jobs()), jobs()[0])
     pop.close()
     pop = popup('https://www.instagram.com/')
     text = pop.run('document.body.innerText')

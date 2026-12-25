@@ -6,7 +6,7 @@ from pathlib import Path
 
 here, target = Path(__file__).resolve().parent, Path(sys.argv[1])
 target.mkdir(parents=True, exist_ok=True)
-for name in ('background.js', 'content.js', 'sites.js', 'popup.html', 'popup.js'):
+for name in ('background.js', 'content.js', 'panel.js', 'sites.js', 'popup.html', 'popup.js'):
     shutil.copy(here / name, target / name)
 shutil.copytree(here / 'icons', target / 'icons', dirs_exist_ok=True)
 shutil.copy(here.parent / 'app' / 'grab.js', target / 'grab.js')

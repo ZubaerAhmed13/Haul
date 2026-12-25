@@ -306,7 +306,6 @@ class MainActivity : Activity() {
         if (code == FOLDER && result == RESULT_OK) folder(d?.data ?: return)
         if (code == BROWSE) {
             if (d?.getBooleanExtra("signed", false) == true) tell("setTimeout(() => haulSignedIn(), 900)")
-            BrowserActivity.picked?.let { BrowserActivity.picked = null; tell("haulGrab($it)") }
         }
     }
 

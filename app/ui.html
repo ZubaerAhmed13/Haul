@@ -182,6 +182,15 @@ html:not(.phone) .hand{display:none!important}
 .phone .found{flex-direction:column;gap:12px}.phone .found img{width:100%;max-height:210px}
 .phone .foot .main{flex:1;min-height:50px;font-size:17px}
 .phone #toast{top:auto;bottom:96px;width:max-content}.phone #seen,.phone #info p,.phone #info pre{user-select:text;-webkit-user-select:text}
+.all{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin-top:10px}
+.all label{display:grid;grid-template-columns:18px 74px 1fr auto;gap:10px;align-items:center;padding:7px 11px}.all label:nth-child(even){background:color-mix(in srgb,var(--sunk) 35%,transparent)}.all input{accent-color:var(--hull);margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;max-height:112px;overflow:auto}.chips button{padding:3px 10px;font-size:14px;font-weight:500}.chips button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--deck)}
+.phone .chips button{min-height:38px}
+/* the same choices, shown inside Haul's browser */
+.sheet body{display:block;height:auto;overflow:auto;background:var(--ground)}.sheet body>:not(dialog,#toast){display:none!important}
+.sheet #add{display:block;position:static;width:auto;max-width:none;height:auto;max-height:none;margin:0;border:0;border-radius:0}.sheet #add .dhead,.sheet #drop{display:none}.sheet #add .body{padding:4px 18px 22px}
+.sheet .found{flex-direction:column;gap:12px}.sheet .found img{width:100%;max-height:190px}.sheet .foot{position:sticky;bottom:0;background:var(--ground);padding:10px 0;margin-top:8px}.sheet .foot .main{flex:1;min-height:44px}
+.sheet #settings{width:100vw;max-width:100vw}.sheet #finish{display:none}
 @media(prefers-reduced-motion:reduce){.hold.busy::after{animation:none}}
 </style>
 </head>
@@ -301,6 +310,8 @@ html:not(.phone) .hand{display:none!important}
 'use strict'
 const PHONE = !!window.HaulAndroid || /[?&]phone\b/.test(location.search)
 if (PHONE) document.documentElement.classList.add('phone')
+const SHEET = /[?&]sheet\b/.test(location.search)  // only the choices for one download, inside Haul's browser
+if (SHEET) document.documentElement.classList.add('sheet')
 let TOKEN = ''
 const $ = id => document.getElementById(id)
 let S = null, found = null, choice = {}, lastClip = '', wasDone = null
@@ -346,8 +357,8 @@ const linksIn = t => [...new Set((t.match(/(https?:\/\/|magnet:\?)[^\s<>"]+/gi) 
 
 /* finding */
 function grow() { const t = $('links'); t.style.height = '40px'; t.style.height = Math.min(190, t.scrollHeight) + 'px' }
-async function look(playlist) {
-  const text = $('links').value, urls = linksIn(text)
+async function look(playlist, grab) {
+  const text = $('links').value, urls = grab ? [grab.url] : linksIn(text)
   const panel = $('panel')
   if (!urls.length) {
     if (!text.trim()) return $('links').focus()
@@ -356,15 +367,19 @@ async function look(playlist) {
   }
   choice = defaults(); panel.hidden = false
   if (urls.length > 1) { found = { batch: urls }; return draw() }
-  found = { url: urls[0] }; const mine = found
+  found = { url: urls[0], grab }; const mine = found
   $('look').disabled = true
-  panel.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, 'Looking at the page. This can take a few seconds.'))
+  panel.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, grab ? 'Looking up the versions of this video. This can take a few seconds.' : 'Looking at the page. This can take a few seconds.'))
   let r
-  try { r = await api('probe', { url: urls[0], playlist: playlist === true }) }
+  try { r = await api('probe', { url: urls[0], playlist: playlist === true, ...(grab ? { ref: grab.ref, agent: grab.agent, cookies: grab.cookies, title: grab.title } : {}) }) }
   catch (e) { r = { error: { message: e.message } } }
   $('look').disabled = false
   if (found !== mine) return
+  // A stream that the browser has already seen can be downloaded, even if its versions stay unknown.
+  if (r.error && grab?.ref && !['login', 'cookies', 'refused', 'drm'].includes(r.error.code)) r = { kind: 'video', unsure: true }
   Object.assign(found, r)
+  if (grab) { if (grab.ref) Object.assign(found, { url: grab.ref, title: grab.title || r.title || 'Video', by: new URL(grab.url).hostname }); found.title ||= grab.title || 'Video' }
+  if (r.kind === 'file' && grab?.ref) found.kind = 'video', found.whole = r.size
   if (r.qualities?.length) {
     const fits = r.qualities.map(q => q.res), want = choice.res
     choice.res = !want ? 0 : fits.find(x => x <= want) || fits.at(-1)
@@ -372,7 +387,8 @@ async function look(playlist) {
   if (r.entries) found.on = new Set(r.entries.map((_, i) => i))
   draw()
 }
-const defaults = () => { const s = S?.settings || {}; return { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor, from: '', to: '', at: '' } }
+const defaults = () => { const s = S?.settings || {}; return { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor, fmt: '', lang: '', name: '', from: '', to: '', at: '' } }
+const langName = c => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(c) } catch { return c } }
 const press = (label, sub, on, f) => el('button', { type: 'button', 'aria-pressed': String(on), onclick: f }, label, sub ? el('small', {}, sub) : null)
 
 const android = window.HaulAndroid
@@ -381,50 +397,54 @@ const NAMES = { 'instagram.com': 'Instagram', 'facebook.com': 'Facebook', 'tikto
 const siteOf = url => { try { const h = new URL(url).hostname.split('.').slice(-2).join('.'); return h === 'twitter.com' ? 'x.com' : h } catch { return '' } }
 function signIn(site) {
   if (!windowsAllowed()) return toast(NO_WINDOW())
-  native.postMessage({ action: 'signin', site })
+  if (SHEET && !android) return parent.haulSignIn?.(site)
+  native ? native.postMessage({ action: 'signin', site }) : act(() => api('browse', { site }))()
 }
-window.haulSignedIn = async () => { await refresh(); if (found?.error) look(); else toast('Sign-in saved') }
+window.haulSignedIn = async () => { await refresh(); if (found?.error) look(false, found.grab && { ...found.grab, cookies: null }); else toast('Sign-in saved') }
 // A video picked in Haul's browser window.
 window.haulGrab = g => {
-  if (g.page) return take(g.url)
-  if (g.file) { openAdd(); $('links').value = g.url; grow(); choice = defaults(); found = { url: g.url, kind: 'file', title: g.title, size: g.size > 0 ? g.size : null, split: true, grab: { url: g.url, ref: g.ref, agent: g.agent, cookies: g.cookies, kind: 'file', size: g.size > 0 ? g.size : null } }; $('panel').hidden = false; return draw() }
-  openAdd(); $('links').value = g.ref; grow()
-  choice = defaults()
-  found = { url: g.ref, kind: 'video', title: g.title || 'Video', by: new URL(g.url).hostname, grab: { url: g.url, ref: g.ref, agent: g.agent, cookies: g.cookies } }
-  $('panel').hidden = false; draw()
+  openAdd(); $('links').value = g.page ? g.url : g.ref || g.url; grow()
+  if (/^magnet:/i.test(g.url)) return look()
+  if (g.file) { choice = defaults(); found = { url: g.url, kind: 'file', title: g.title, size: g.size > 0 ? g.size : null, split: true, grab: { url: g.url, ref: g.ref, agent: g.agent, cookies: g.cookies, kind: 'file', size: g.size > 0 ? g.size : null } }; $('panel').hidden = false; return draw() }
+  look(false, g.page ? { url: g.url, title: g.title, cookies: g.cookies } : { url: g.url, ref: g.ref, title: g.title, agent: g.agent, cookies: g.cookies })
 }
+/* inside Haul's browser: tell it when this is over */
+const over = added => SHEET && (android ? native.postMessage({ action: 'sheet', added }) : parent.haulSheet?.(added))
 let netTold = null, workTold = false
 // Haul's own browser windows use the normal connection of this computer, so they need a real VPN. Tor or a proxy does not cover them.
-const windowsAllowed = () => S.vpn || !(S.settings.vpn_only || S.settings.tor)
-const NO_WINDOW = () => S.settings.tor ? 'This window would not go through Tor. Connect a VPN first, or switch Tor off.' : 'Connect your VPN first.'
+// Newer Macs and Windows send the browser through Haul's gate, which also covers those.
+const GATED = () => !!window.haulGated || S.os === 'win'
+const windowsAllowed = () => GATED() ? S.allowed : S.vpn || !(S.settings.vpn_only || S.settings.tor)
+const NO_WINDOW = () => GATED() ? S.settings.tor ? 'Open Tor Browser first.' : 'Connect your VPN first.' : S.settings.tor ? 'This window would not go through Tor. Connect a VPN first, or switch Tor off.' : 'Connect your VPN first.'
 function tellNet() {  // the browser window must not load anything while the VPN is off
   const ok = windowsAllowed()
   const told = ok + '|' + (S.settings.vpn_only || S.settings.tor)
   if (native && told !== netTold) { netTold = told; native.postMessage({ action: 'net', ok, need: S.settings.vpn_only || S.settings.tor }) }
 }
+const CAN_SIGN = () => !!native || S.browser || SHEET
 const needsSign = f => ['login', 'cookies'].includes(f.error.code)
 function signText(f) {
   if (!needsSign(f)) return ''
   const site = siteOf(f.url), name = NAMES[site] || site
   const known = S.signed.includes(site) || S.settings.browser
   return el('p', {}, known ? `${name} refused this even with your sign-in. The post may be private, or ${name} may want a break. Open it in your browser to check, or sign in again.`
-    : native ? `Sign in to ${name} once in Haul, then it works. Haul never sees or saves your password.`
+    : CAN_SIGN() ? `Sign in to ${name} once in Haul, then it works. Haul never sees or saves your password.`
       : `Sign in to ${name} in Firefox, then choose Firefox in Settings under Sign-in.`)
 }
 function signHelp(f) {
   if (!needsSign(f)) return []
   const site = siteOf(f.url)
-  return [native && site ? el('button', { class: 'main', onclick: () => signIn(site) }, `Sign in to ${NAMES[site] || site}`) : null, el('button', { onclick: () => { $('add').close(); $('settings').showModal() } }, 'Open settings')]
+  return [CAN_SIGN() && site ? el('button', { class: 'main', onclick: () => signIn(site) }, `Sign in to ${NAMES[site] || site}`) : null, SHEET ? null : el('button', { onclick: () => { $('add').close(); $('settings').showModal() } }, 'Open settings')].filter(Boolean)
 }
 
 function draw() {
   const p = $('panel'), f = found
   if (!f) { p.hidden = true; return }
-  const more = p.querySelector('details')?.open
+  const opened = k => p.querySelector(`details.${k}`)?.open, more = opened('more')
   if (f.error) {
     return p.replaceChildren(el('p', { class: 'note' }, f.error.message), signText(f),
-      f.error.detail ? el('details', {}, el('summary', {}, 'Details'), el('p', { class: 'muted', style: 'overflow-wrap:anywhere' }, f.error.detail)) : null || '',
-      el('div', { class: 'foot' }, el('button', { onclick: () => look() }, 'Try again'),
+      f.error.detail ? el('details', { class: 'why' }, el('summary', {}, 'Details'), el('p', { class: 'muted', style: 'overflow-wrap:anywhere' }, f.error.detail)) : null || '',
+      el('div', { class: 'foot' }, el('button', { onclick: () => look(false, f.grab) }, 'Try again'),
 ...signHelp(f)))
   }
   const c = choice, video = f.batch || f.kind === 'video', kids = []
@@ -444,9 +464,15 @@ function draw() {
     const box = el('div', { style: 'margin-top:14px' }, el('div', { class: 'tabs' }, press('Video', '', c.mode === 'video', set('mode', 'video')), press('Sound only', '', c.mode === 'audio', set('mode', 'audio'))))
     const q = el('div', { class: 'pick' })
     if (c.mode === 'audio') for (const [k, a, b] of [['mp3', 'MP3', 'Plays everywhere'], ['m4a', 'M4A', 'Smaller, good on Apple'], ['original', 'Original', 'Not converted']]) q.append(press(a, b, c.audio === k, set('audio', k)))
-    else if (f.qualities?.length) for (const x of f.qualities.slice(0, 9)) q.append(press(resName(x.res), x.size ? size(x.size) : '', c.res === x.res || (!c.res && x === f.qualities[0]), set('res', x.res)))
+    else if (f.qualities?.length) for (const x of f.qualities.slice(0, 9)) q.append(press(resName(x.res) + (x.fps > 30 ? ` ${x.fps}` : ''), [x.hdr ? 'HDR' : '', x.size ? size(x.size) : ''].filter(Boolean).join(', '), !c.fmt && (c.res === x.res || (!c.res && x === f.qualities[0])), () => { c.fmt = ''; c.res = x.res; draw() }))
     else for (const r of [0, 2160, 1440, 1080, 720, 480]) q.append(press(r ? resName(r) : 'Best', '', c.res === r, set('res', r)))
-    box.append(q); text.push(box)
+    box.append(q)
+    if (f.whole) q.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, `One version: the original file, ${size(f.whole)}.`))
+    else if (f.unsure && c.mode === 'video') box.append(el('p', { class: 'muted', style: 'margin-top:8px' }, 'The site did not say which versions there are. Haul takes the closest one.'))
+    if (c.mode === 'video' && f.versions?.length > 1) box.append(el('details', { class: 'every', open: opened('every') }, el('summary', {}, `All ${f.versions.length} versions`), el('div', { class: 'all' }, f.versions.map(v => el('label', {},
+      el('input', { type: 'radio', name: 'fmt', checked: c.fmt === v.id, onchange: () => { c.fmt = v.id; c.res = v.res; draw() } }), el('b', {}, resName(v.res) + (v.fps > 30 ? ` ${v.fps}` : '')), el('span', {}, [v.codec, v.ext.toUpperCase(), v.hdr ? 'HDR' : '', !v.size && v.rate ? `${(v.rate / 1000).toFixed(1)} Mbit/s` : ''].filter(Boolean).join(', ')), el('span', { class: 'muted' }, v.size ? size(v.size) : ''))))))
+    if (f.langs?.length) box.append(el('label', { style: 'display:block;margin-top:14px' }, el('span', { class: 'muted', style: 'display:block;margin-bottom:4px' }, 'Language of the sound'), el('select', { onchange: e => c.lang = e.target.value }, f.langs.map((l, i) => el('option', { value: i ? l : '', selected: c.lang === l }, langName(l) + (i ? '' : ' (original)'))))))
+    text.push(box)
   }
   kids.push(el('div', { class: 'found' }, f.thumb ? el('img', { src: '/thumb/' + f.thumb, alt: '' }) : null, el('div', {}, text)))
   if (f.kind === 'profile') {
@@ -455,7 +481,7 @@ function draw() {
     kids.push(row('What', 'want', [['all', 'Photos and videos'], ['photos', 'Only photos'], ['videos', 'Only videos']]), row('How many posts', 'newest', [[25, 'Newest 25'], [100, 'Newest 100'], [500, 'Newest 500'], [0, 'All']]),
       el('p', { class: 'muted', style: 'margin:14px 0 0' }, 'Haul goes slowly so it does not overload the site, so a large profile can take hours. Sites may still restrict an account that downloads a lot. Files you already have are skipped, so you can run it again later for new posts.'))
     const name = NAMES[siteOf(f.url)]
-    if (native && name && !S.signed.includes(siteOf(f.url)) && !S.settings.browser) kids.push(el('p', { class: 'note', style: 'margin-top:12px' }, `${name} shows profiles only to signed-in people.`), el('div', { class: 'foot', style: 'margin-top:8px' }, el('button', { onclick: () => signIn(siteOf(f.url)) }, `Sign in to ${name}`)))
+    if (CAN_SIGN() && name && !S.signed.includes(siteOf(f.url)) && !S.settings.browser) kids.push(el('p', { class: 'note', style: 'margin-top:12px' }, `${name} shows profiles only to signed-in people.`), el('div', { class: 'foot', style: 'margin-top:8px' }, el('button', { onclick: () => signIn(siteOf(f.url)) }, `Sign in to ${name}`)))
   }
   if (f.entries) {
     const count = () => { go.textContent = label(); go.disabled = !f.on.size; all.checked = f.on.size === f.entries.length }
@@ -468,33 +494,42 @@ function draw() {
   if (video) {
     if (!f.batch && !f.entries) grid.append(el('div', {}, el('span', { style: 'display:block;margin-bottom:4px' }, 'Only a part of it'), el('div', { class: 'pair' }, Object.assign(field('from', 'Start, 0:30'), { ariaLabel: 'Start time' }), Object.assign(field('to', 'End, 1:45'), { ariaLabel: 'End time' }))))
     if (c.mode === 'video') grid.append(
-      el('label', {}, el('span', {}, 'Subtitles, as language codes'), field('subs', 'en, de')),
+      subtitles(f, c, field),
       el('label', {}, el('span', {}, 'File type'), el('select', { onchange: e => c.container = e.target.value }, el('option', { value: 'mp4', selected: c.container === 'mp4' }, 'MP4, plays on most devices'), el('option', { value: 'mkv', selected: c.container === 'mkv' }, 'MKV, highest quality'))))
     grid.append(el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: c.sponsor, onchange: e => c.sponsor = e.target.checked }), el('span', {}, 'Cut out sponsor segments (YouTube)')))
   }
+  if (!f.batch && !f.entries && f.kind !== 'profile') grid.append(el('label', {}, el('span', {}, 'File name'), field('name', f.title)))
   grid.append(el('label', {}, el('span', {}, 'Start later'), field('at', '', 'datetime-local')))
-  kids.push(el('details', { open: more }, el('summary', {}, 'More options'), grid))
+  kids.push(el('details', { class: 'more', open: more }, el('summary', {}, 'More options'), grid))
   const label = () => { const n = f.batch ? f.batch.length : f.entries ? f.on.size : 1; return n === 1 && !f.batch ? 'Download' : `Download ${n}` }
   const go = el('button', { class: 'main', onclick: act(download) }, label())
-  kids.push(el('div', { class: 'foot' }, go, el('button', { onclick: () => { found = null; $('links').value = ''; grow(); draw(); $('add').close() } }, 'Cancel')))
+  kids.push(el('div', { class: 'foot' }, go, el('button', { onclick: () => { if (SHEET) return over(false); found = null; $('links').value = ''; grow(); draw(); $('add').close() } }, 'Cancel')))
   p.replaceChildren(...kids)
 }
 
+function subtitles(f, c, field) {
+  const input = field('subs', 'en, de')
+  if (!f.subs?.length) return el('label', {}, el('span', {}, 'Subtitles, as language codes'), input)
+  const now = () => (c.subs || '').split(/[,\s]+/).filter(Boolean)
+  const chip = s => el('button', { type: 'button', 'aria-pressed': String(now().includes(s.code)), title: s.auto ? 'Made by a computer' : '', onclick: e => { const on = now(); c.subs = (on.includes(s.code) ? on.filter(x => x !== s.code) : [...on, s.code]).join(', '); e.target.setAttribute('aria-pressed', String(now().includes(s.code))) } }, langName(s.code) + (s.auto ? ' (automatic)' : ''))
+  return el('div', {}, el('span', { style: 'display:block' }, 'Subtitles'), el('div', { class: 'chips' }, f.subs.map(chip)))
+}
 async function download() {
-  const f = found, c = choice, opts = { mode: c.mode, res: c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }
+  const f = found, c = choice, opts = { mode: c.mode, res: c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor, fmt: c.mode === 'video' ? c.fmt : '', lang: c.lang, name: c.name?.trim() }
   const a = seconds(c.from || ''), b = seconds(c.to || '')
   if (a || b) opts.clip = [a, b]
   if (f.kind === 'profile') { opts.want = c.want; opts.newest = c.newest }
   if (f.kind === 'gallery') opts.picks = [...f.on].map(i => i + 1)
   if (c.at) opts.start_at = new Date(c.at) / 1000
   const items = f.batch ? f.batch.map(url => ({ url, kind: url.startsWith('magnet') ? 'torrent' : 'video' })) :
-    f.kind === 'gallery' ? [{ url: f.url, title: f.title, by: f.by, thumb: f.thumb, kind: 'gallery' }] :
-    f.entries ? f.entries.filter((_, i) => f.on.has(i)).map(e => ({ ...e, by: f.by })) :
-      f.grab ? [{ kind: 'video', ...f.grab, title: f.title }] :
+    f.kind === 'gallery' ? [{ cookies: f.grab?.cookies, url: f.url, title: f.title, by: f.by, thumb: f.thumb, kind: 'gallery' }] :
+    f.entries ? f.entries.filter((_, i) => f.on.has(i)).map(e => ({ ...e, by: f.by, cookies: f.grab?.cookies })) :
+      f.grab ? [{ kind: f.kind || 'video', ...f.grab, title: f.title, thumb: f.thumb, duration: f.duration }] :
       [{ url: f.url, title: f.title, by: f.by, thumb: f.thumb, duration: f.duration, kind: f.kind, size: f.kind === 'file' ? f.size : null }]
   const r = await api('add', { items, opts })
   if (f.batch || f.kind === 'video') api('settings', { mode: c.mode, res: f.qualities?.[0]?.res === c.res && c.res < S.settings.res ? S.settings.res : c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }).catch(() => {})
-  found = null; $('links').value = ''; grow(); draw(); $('add').close(); view = 'all'
+  found = null; $('links').value = ''; grow(); draw(); if (SHEET) return over(true)
+  $('add').close(); view = 'all'
   toast(r.added === 1 ? 'Added to your downloads' : `Added ${r.added} downloads`)
   refresh()
 }
@@ -649,7 +684,7 @@ function paintInfo() {
   setText($('line'), [j.status === 'running' ? '' : word(j), j.status === 'done' ? size(j.total) : amount(j), j.speed ? size(j.speed) + '/s' : '', left(j.eta), j.live > 1 ? `${j.live} ${j.kind === 'torrent' ? 'peers' : 'connections'}` : '', j.res && j.kind === 'video' && j.opts.mode === 'video' ? resName(j.res) : '', j.duration ? 'length ' + clock(j.duration) : ''].filter(Boolean).join(', ') || word(j))
 }
 function paint() {
-  if (!S) return
+  if (!S || SHEET) return
   for (const id of sel) if (!S.jobs.some(j => j.id === id)) sel.delete(id)
   const val = j => sort[0] === 'pct' ? pctOf(j) : sort[0] === 'title' ? j.title.toLowerCase() : j[sort[0]] || 0
   shown = S.jobs.filter(inView(view)).filter(j => !query || (j.title + ' ' + j.url).toLowerCase().includes(query)).sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * sort[1] })
@@ -716,7 +751,7 @@ function paint() {
   if (wasDone && !android && S.settings.notify && window.Notification?.permission === 'granted') for (const j of S.jobs) if (j.status === 'done' && !wasDone.has(j.id)) new Notification('Download finished', { body: j.title })
   wasDone = new Set(S.jobs.filter(j => j.status === 'done').map(j => j.id))
 }
-function openAdd() { if (!$('add').open) $('add').showModal(); if (!PHONE) $('links').focus() }
+function openAdd() { if (SHEET) return $('add').setAttribute('open', ''); if (!$('add').open) $('add').showModal(); if (!PHONE) $('links').focus() }
 $('t-add').onclick = openAdd
 $('closeAdd').onclick = () => $('add').close()
 $('add').onclick = e => { if (e.target === $('add')) $('add').close() }
@@ -736,7 +771,7 @@ addEventListener('keydown', e => {
 })
 let lost = false
 async function refresh() {
-  try { const first = !S; S = await api('state'); lost = false; if (first) boot(); paint() }
+  try { const first = !S; S = await api(SHEET ? 'state?quiet' : 'state'); lost = false; if (first) { boot(); window.haulReady = true } paint() }
   catch (e) { if (!lost) toast(e.message); lost = true }
 }
 async function copy(t) { if (android) { native.postMessage({ action: 'copy', text: t }); return toast('Copied') } try { await navigator.clipboard.writeText(t); toast('Copied') } catch { toast('The browser did not allow copying.') } }
@@ -760,9 +795,9 @@ function boot() {
     if (i.dataset.set === 'notify' && i.checked && !android && await Notification.requestPermission() !== 'granted') { i.checked = false; return toast('The browser blocks notifications for Haul.') }
     await change({ [i.dataset.set]: i.type === 'checkbox' ? i.checked : i.value }); fill()
   }))
-  if (native) {
+  if (native || S.browser) {
     $('t-browse').hidden = $('signRow').hidden = false
-    $('t-browse').onclick = () => !windowsAllowed() ? toast(NO_WINDOW()) : native.postMessage({ action: 'browse' })
+    $('t-browse').onclick = act(async () => { if (!windowsAllowed()) return toast(NO_WINDOW()); native ? native.postMessage({ action: 'browse' }) : await api('browse', {}) })
     $('signRow').append(...['instagram.com', 'facebook.com', 'tiktok.com', 'x.com'].map(s => el('button', { onclick: () => signIn(s) }, NAMES[s])),
       el('button', { onclick: () => { const v = prompt('Address of the site, such as reddit.com', ''); const m = v?.trim().replace(/^https?:\/\//i, '').split('/')[0]; if (m && /^[\w-]+(\.[\w-]+)+$/.test(m)) signIn(m); else if (v) toast('That is not a website address.') } }, 'Other site'))
   }
@@ -823,7 +858,7 @@ $('settings').onclick = e => { if (e.target === $('settings')) $('settings').clo
 window.haulFolder = f => change({ folder: f })
 $('pick').onclick = act(async () => { if (android) return native.postMessage({ action: 'folder' })
   const r = await api('pick-folder', {}); if (r.folder) change({ folder: r.folder }) })
-$('signout').onclick = () => { if (confirm('Sign out of all sites in Haul?')) native ? native.postMessage({ action: 'signout' }) : 0 }
+$('signout').onclick = () => { if (confirm('Sign out of all sites in Haul?')) native ? native.postMessage({ action: 'signout' }) : act(async () => { await api('signout', {}); refresh() })() }
 $('strict').onclick = act(async () => { await change({ vpn_only: true, forget: true, browser: '' }); refresh(); if (!S.protected) toast('Now connect your VPN. Until then Haul downloads nothing.') })
 $('whoami').onclick = act(async () => {
   const b = $('whoami'), out = $('seen'); b.disabled = true; out.hidden = false; out.textContent = 'Asking a neutral site (Cloudflare).'

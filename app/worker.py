@@ -562,17 +562,51 @@ def save_thumb(ydl, spec, url, headers=None):
 
 def describe(info):
     """Which qualities a video has, with a size estimate where the site gives one."""
+    best = {}
+    for v in versions(info):
+        old = best.setdefault(v['res'], {'res': v['res'], 'size': 0, 'fps': 0, 'hdr': False})
+        old.update(size=max(old['size'], v['size']), fps=max(old['fps'], v['fps']), hdr=old['hdr'] or v['hdr'])
+    return [best[h] for h in sorted(best, reverse=True)]
+
+
+CODECS = (('avc', 'H.264'), ('h264', 'H.264'), ('hev', 'H.265'), ('hvc', 'H.265'), ('h265', 'H.265'), ('vp09', 'VP9'), ('vp9', 'VP9'), ('vp8', 'VP8'), ('av01', 'AV1'), ('av1', 'AV1'))
+
+
+def versions(info):
+    """Every single version of the picture that the site offers, best first."""
     size = lambda f: f.get('filesize') or f.get('filesize_approx') or 0
     fmts = info.get('formats') or []
     audio = max((size(f) for f in fmts if f.get('vcodec') == 'none' and f.get('acodec') != 'none'), default=0)
-    heights = {}
+    out = {}
     for f in fmts:
-        if f.get('vcodec') == 'none' or not f.get('height'):
+        if f.get('vcodec') == 'none' or not f.get('height') or not re.fullmatch(r'[\w.=-]{1,80}', str(f.get('format_id') or '')):
             continue
-        res = min(f['height'], f.get('width') or f['height'])
-        total = size(f) + (audio if f.get('acodec') == 'none' else 0) if size(f) else 0
-        heights[res] = max(heights.get(res, 0), total)
-    return [{'res': h, 'size': heights[h]} for h in sorted(heights, reverse=True)]
+        codec = str(f.get('vcodec') or '').lower()
+        v = {'id': str(f['format_id']), 'res': min(f['height'], f.get('width') or f['height']), 'fps': round(f.get('fps') or 0),
+             'hdr': str(f.get('dynamic_range') or 'SDR') != 'SDR', 'codec': next((n for k, n in CODECS if codec.startswith(k)), ''),
+             'ext': str(f.get('ext') or '')[:8], 'size': size(f) + (audio if f.get('acodec') == 'none' else 0) if size(f) else 0,
+             'rate': round(f.get('tbr') or 0)}
+        key = (v['res'], v['fps'], v['hdr'], v['codec'], v['ext'])
+        if key not in out or (v['rate'], v['size']) > (out[key]['rate'], out[key]['size']):
+            out[key] = v
+    return sorted(out.values(), key=lambda v: (v['res'], v['fps'], v['hdr'], v['rate']), reverse=True)[:60]
+
+
+COMMON = 'en de es fr it pt nl pl tr ar hi bn ur ru uk ja ko zh-Hans zh-Hant id'.split()
+
+
+def languages(info):
+    """Spoken languages, if there is a choice, and subtitles."""
+    code = lambda x: isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9-]{1,20}', x)
+    spoken = {}
+    for f in info.get('formats') or []:
+        if f.get('acodec') != 'none' and code(f.get('language')):
+            spoken[f['language']] = max(spoken.get(f['language'], -99), f.get('language_preference') or -1)
+    written = [k for k in info.get('subtitles') or {} if code(k) and k != 'live_chat']
+    machine = info.get('automatic_captions') or {}
+    more = [k for k in COMMON if k in machine and k not in written]
+    return {'langs': sorted(spoken, key=lambda k: (-spoken[k], k))[:40] if len(spoken) > 1 else [],
+            'subs': [{'code': k, 'auto': False} for k in written[:40]] + [{'code': k, 'auto': True} for k in more]}
 
 
 # ---------------------------------------------------------------- pictures
@@ -799,7 +833,7 @@ def probe(spec):
             return emit('result', **common, entries=entries)
         thumb = info.get('thumbnail') or ((info.get('thumbnails') or [{}])[-1]).get('url')
         emit('result', **common, duration=info.get('duration'), thumb=save_thumb(ydl, spec, thumb),
-             qualities=describe(info), live=bool(info.get('is_live')),
+             qualities=describe(info), versions=versions(info), **languages(info), live=bool(info.get('is_live')),
              in_list=bool(re.search(r'[?&]list=', url)) and not spec.get('playlist'))
 
 
@@ -967,13 +1001,22 @@ def video_opts(spec, yt_dlp, extras):
     if sponsor:
         pps.append({'key': 'SponsorBlock', 'categories': ['sponsor', 'selfpromo', 'interaction'],
                     'when': 'after_filter'})
+
+    def spoken(choice):
+        """The language you picked comes first, if the video has it."""
+        if not o.get('lang'):
+            return choice
+        first = [re.sub(r'\bba\b', f"ba[language={o['lang']}]", x) for x in choice.split('/') if re.search(r'\bba\b', x)]
+        return '/'.join([*first, choice])
+
     if audio:
         codec = o.get('audio', 'mp3')
-        opts['format'] = 'ba[acodec^=mp4a]/ba/b' if codec == 'm4a' else 'ba/b'
+        opts['format'] = spoken('ba[acodec^=mp4a]/ba/b' if codec == 'm4a' else 'ba/b')
         pps.append({'key': 'FFmpegExtractAudio', 'preferredcodec': {'original': 'best'}.get(codec, codec),
                     'preferredquality': '0'})
     else:
-        opts['format'] = 'bv*+ba/b'
+        # One exact version, if you picked one. Should the site no longer have it, the same resolution is the next best.
+        opts['format'] = spoken((f"{o['fmt']}+ba/{o['fmt']}/" if o.get('fmt') else '') + 'bv*+ba/b')
         res = o.get('res')
         sort = [f'res:{res}' if res else 'res']
         if o.get('container', 'mp4') == 'mp4':

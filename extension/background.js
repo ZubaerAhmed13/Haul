@@ -35,12 +35,12 @@ async function connect() {
   try { link = await Promise.any(tries) } catch { link = null; throw new Off('Haul is not open') }
 }
 
-async function api(path, body) {
+async function api(path, body, wait) {
   for (const again of [false, true]) {
     if (!link) await connect()
     let r
     try {
-      r = await http(`${link.base}/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'X-Token': link.token }, body: body && JSON.stringify(body) })
+      r = await http(`${link.base}/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'X-Token': link.token }, body: body && JSON.stringify(body), wait })
     } catch (e) {
       link = null
       if (again || body) throw new Off('Haul is not open')
@@ -199,9 +199,50 @@ async function onScreen(tabId) {
 
 /* ------------------------------------------------------------- downloading */
 
-async function quality() {
-  const saved = (await chrome.storage.local.get('quality')).quality
-  return saved || 'haul'
+/* What can be downloaded stays here. Pages and the panel only get a number for it, so they can't slip in another address. */
+const picksOf = 'picks'
+async function keepPicks(tab, list) {
+  const all = (await chrome.storage.session.get(picksOf))[picksOf] || {}, made = {}
+  const shown = list.slice(0, 20).map(p => {
+    const id = crypto.randomUUID(); made[id] = { tab, at: Date.now(), pick: p }
+    let u = {}; try { u = new URL(p.url) } catch {}
+    return { id, what: p.what, length: p.length || 0, size: ['m3u8', 'mpd'].includes(p.kind) ? 0 : p.size || 0, host: u.hostname || '', site: siteOf(p.url), name: p.kind === 'embed' ? 'Embedded video' : p.what === 'sound' ? 'Sound' : p.what === 'post' ? 'This post' : p.what === 'page' ? 'The whole page' : decodeURI(u.pathname?.split('/').pop() || '').slice(0, 40) || 'Video' }
+  })
+  const rest = Object.entries(all).filter(([, x]) => Date.now() - x.at < 3600_000).slice(-150)
+  await chrome.storage.session.set({ [picksOf]: { ...Object.fromEntries(rest), ...made } })
+  return shown
+}
+async function pickOf(id, tab) {
+  const x = ((await chrome.storage.session.get(picksOf))[picksOf] || {})[id]
+  if (!x || (tab && x.tab !== tab)) throw new Error('This page has changed. Click Download again.')
+  return x.pick
+}
+/** Everything the panel needs to show what can be downloaded here. */
+async function offerIn(tab, video) {
+  const d = await decide(tab, video), title = clean(tab.title)
+  if (d.note === 'many') return { note: 'many', title }
+  if (d.note === 'locked' && !d.others?.length) return { note: 'locked', title }
+  const s = await needNewHaul(), saved = (await chrome.storage.local.get('choice')).choice || {}
+  const h = s.settings
+  return { title, picks: await keepPicks(tab.id, [d.pick, ...(d.others || [])].filter(Boolean)), locked: d.note === 'locked', time: video?.time ?? null,
+    choice: { res: h.res, audio: h.audio, container: h.container, subs: h.subs, sponsor: h.sponsor, ...saved } }
+}
+async function needNewHaul() {
+  const s = await api('state'), [major, minor] = (s.version || '1.0').split('.').map(Number)
+  if (major < 1 || (major === 1 && minor < 5)) throw new Error('This needs Haul 1.5 or newer. Install the newest Haul first.')
+  return s
+}
+async function toItem(pick) {
+  const item = { url: pick.url, kind: 'video', title: pick.title }
+  if (pick.ref) Object.assign(item, { ref: pick.ref, agent: pick.agent })
+  if (await agreed(siteOf(pick.url))) item.cookies = await cookiesFor(pick.url)
+  return item
+}
+async function trust(pick) {
+  const site = siteOf(pick.url)
+  if (!(await cookiesFor(pick.url)).length) throw new Error(`You are not signed in to ${site} in this browser. Sign in there, then try again.`)
+  const { signins = [] } = await chrome.storage.local.get('signins')
+  await chrome.storage.local.set({ signins: [...new Set([...signins, site])] })
 }
 /* The sign-in of this browser, only for sites where you agreed to it. */
 const siteOf = url => { try { const name = new URL(url).hostname, h = name.split('.'); if (/^[\d.]+$/.test(name)) return name; return h.slice(/^(co|com|org|net|gov|ac)$/.test(h.at(-2)) && h.at(-1).length === 2 ? -3 : -2).join('.') } catch { return '' } }
@@ -221,21 +262,22 @@ async function useSignIn(id) {
   return { id, title: job.title }
 }
 
-async function start(pick) {
-  const state = await api('state')
-  const [major, minor] = (state.version || '1.0').split('.').map(Number)
-  if (major < 1 || (major === 1 && minor < 3)) throw new Error('This needs Haul 1.3 or newer. Install the newest Haul first.')
-  const s = state.settings, q = await quality()
-  const opts = { mode: s.mode, res: s.res, audio: s.audio, container: s.container, subs: s.subs, sponsor: s.sponsor }
-  if (q === 'mp3') Object.assign(opts, { mode: 'audio', audio: 'mp3' })
-  else if (q !== 'haul') Object.assign(opts, { mode: 'video', res: +q })
-  const item = { url: pick.url, kind: 'video', title: pick.title }
-  if (pick.ref) Object.assign(item, { ref: pick.ref, agent: pick.agent })
-  if (await agreed(siteOf(pick.url))) item.cookies = await cookiesFor(pick.url)
+/** With opts: exactly what you chose in the panel. Without: the version you chose last time, as quick as possible. */
+async function start(pick, opts, kind, title) {
+  const state = await needNewHaul(), h = state.settings
+  if (opts) {
+    const { res, audio, container, subs, sponsor } = opts  // "only sound" is a decision for one download
+    await chrome.storage.local.set({ choice: { res, audio, container, subs, sponsor } })
+  } else {
+    opts = { mode: h.mode, res: h.res, audio: h.audio, container: h.container, subs: h.subs, sponsor: h.sponsor, ...(await chrome.storage.local.get('choice')).choice }
+  }
+  const item = await toItem(pick)
+  if (!pick.ref && title) item.title = String(title).slice(0, 200)
+  if (['gallery', 'profile', 'file'].includes(kind) && !pick.ref) item.kind = kind
   const before = new Set(state.jobs.map(j => j.id))
   await api('add', { items: [item], opts })
   const job = (await api('state')).jobs.find(j => !before.has(j.id) && j.url === pick.url)
-  return { id: job?.id, title: pick.title }
+  return { id: job?.id, title: job?.title || pick.title }
 }
 
 const explain = e => e instanceof Off ? { off: true, error: 'Haul isn’t open.' } : { error: e.message }
@@ -245,7 +287,7 @@ async function status(id) {
   if (!j) return { gone: true }
   const needs = ['login', 'refused'].includes(j.error?.code) && j.status === 'error'
   const paused = s.settings.vpn_only && !s.protected && j.status === 'queued'
-  return { status: j.status, title: j.title, part: j.total ? j.done / j.total : null, done: j.done, count: j.count, stage: j.stage, vpn: paused, error: ['error', 'waiting'].includes(j.status) ? j.error?.message || 'The download failed.' : null, site: needs && !await agreed(siteOf(j.url)) ? siteOf(j.url) : null }
+  return { status: j.status, title: j.title, part: j.total ? j.done / j.total : null, done: j.done, total: j.total, speed: j.speed, eta: j.eta, count: j.count, stage: j.stage, vpn: paused, error: ['error', 'waiting'].includes(j.status) ? j.error?.message || 'The download failed.' : null, site: needs && !await agreed(siteOf(j.url)) ? siteOf(j.url) : null }
 }
 
 async function fromPage(tab, video) {
@@ -258,24 +300,31 @@ async function fromPage(tab, video) {
 chrome.runtime.onMessage.addListener((m, from, reply) => {
   if (from.id !== chrome.runtime.id) return
   const inPage = !from.url?.startsWith(chrome.runtime.getURL(''))
+  const mine = async () => inPage ? chrome.tabs.get(from.tab.id) : (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+  const pick = () => pickOf(m.id, inPage && from.tab.id)
   const jobs = {
-    video: async () => fromPage(await chrome.tabs.get(from.tab.id), m.video),
+    video: async () => fromPage(await mine(), m.video),
+    look: async () => {
+      const tab = await mine()
+      if (!/^https?:/.test(tab?.url || '')) return { note: 'nothing' }
+      return offerIn(tab, inPage ? m.video : await onScreen(tab.id))
+    },
+    versions: async () => api('versions', await toItem(await pick()), 25000),
+    start: async () => start(await pick(), m.opts || {}, m.kind, m.title),
+    trust: async () => { await trust(await pick()); return {} },
+    offer: async () => { await api('offer', { url: m.id ? (await pick()).url : (await mine()).url }); return {} },
     status: () => status(m.id),
+    control: async () => api('control', { id: m.id, action: m.action }),
     signin: () => useSignIn(m.id),
-    launch: async () => { await chrome.tabs.update(from.tab?.id ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id, { url: 'haul://open' }); return {} },
+    launch: async () => { await chrome.tabs.update((await mine()).id, { url: 'haul://open' }); return {} },
     media: async () => { reported(from.tab, m.item); return {} },
     // the popup only
-    look: async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-      if (!/^https?:/.test(tab?.url || '')) return { note: 'nothing' }
-      return { ...await decide(tab, await onScreen(tab.id)), title: clean(tab.title) }
-    },
-    state: async () => { const s = await api('state'); renew(s); return { jobs: s.jobs.slice(0, 4), vpn: s.settings.vpn_only && !s.protected } },
-    offer: async () => { await api('offer', { url: m.url }); return {} },
-    start: () => start(m.pick),
+    time: async () => ({ time: (await onScreen((await mine()).id))?.time ?? null }),
+    state: async () => { const s = await api('state'); renew(s); return { jobs: s.jobs.slice(0, 8), vpn: s.settings.vpn_only && !s.protected } },
   }
-  if (inPage && !['video', 'status', 'signin', 'launch', 'media'].includes(m.do)) return
-  jobs[m.do]?.().then(reply, e => reply(explain(e)))
+  if (inPage && ['time', 'state'].includes(m.do)) return
+  if (!Object.hasOwn(jobs, m.do)) return
+  jobs[m.do]().then(reply, e => reply(explain(e)))
   return true
 })
 
@@ -290,19 +339,25 @@ chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.create({ id: 'page', title: 'Download video on this page with Haul', contexts: ['page'] })
   // Pages that are already open get the button too, without reloading.
   for (const tab of await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] })) {
-    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['sites.js', 'content.js'] }).catch(() => {})
+    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['sites.js', 'panel.js', 'content.js'] }).catch(() => {})
   }
 })
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   let r
   try {
     const src = /^https?:/.test(info.srcUrl || '') ? info.srcUrl : null
-    if (info.menuItemId === 'link') r = await start({ url: info.linkUrl, title: '' })
+    if (info.menuItemId === 'link') {
+      const [shown] = await keepPicks(tab.id, [{ url: info.linkUrl, title: info.selectionText || new URL(info.linkUrl).pathname.split('/').pop() || siteOf(info.linkUrl), what: 'post' }])
+      return void await chrome.tabs.sendMessage(tab.id, { panel: { title: 'This link', picks: [{ ...shown, name: 'This link' }], choice: (await chrome.storage.local.get('choice')).choice || (await needNewHaul()).settings } }, { frameId: 0 })
+    }
     else if (info.menuItemId === 'image') {
       if (!src) throw new Error('This picture can’t be downloaded on its own.')
       const name = decodeURIComponent(new URL(src).pathname.split('/').pop() || '').replace(/\.\w{2,5}$/, '') || 'Picture'
       r = await start({ url: src, ref: info.frameUrl || info.pageUrl, title: name, agent: navigator.userAgent })
-    } else r = await fromPage(tab, { ...await onScreen(tab.id), ...(src ? { src } : {}) })
+    } else {
+      const look = await offerIn(tab, { ...await onScreen(tab.id), ...(src ? { src } : {}) })
+      return void await chrome.tabs.sendMessage(tab.id, { panel: look }, { frameId: 0 })
+    }
   } catch (e) { r = explain(e) }
   chrome.tabs.sendMessage(tab.id, { show: r }, { frameId: 0 }).catch(() => {})
 })

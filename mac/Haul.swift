@@ -1,6 +1,7 @@
 // The Mac window around Haul. It starts the Python part inside the app,
 // shows its interface, and stops it again when you quit.
 import Cocoa
+import Network
 import SafariServices
 import WebKit
 
@@ -11,11 +12,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var quitting = false
     private var tries = 0
     private var port = 0
+    private var key = ""
     private var signIn: SignInWindow?
     private var browser: BrowserWindow?
     private var netAllowed = false
     private var ready = false
     private var waitingLink: String?
+    private var gate = 0, gateKey = ""
 
     private var data: URL {
         if let custom = ProcessInfo.processInfo.environment["HAUL_DATA"] { return URL(fileURLWithPath: custom) }
@@ -85,19 +88,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func findServer(_ done: @escaping (Int?, String) -> Void) {
         guard let raw = try? Data(contentsOf: data.appendingPathComponent("port.json")),
               let json = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
-              let port = json["port"] as? Int, let key = json["token"] as? String,
+              let port = json["port"] as? Int, let key = json["token"] as? String, let gate = json["gate"] as? Int, let gateKey = json["gatekey"] as? String,
               let url = URL(string: "http://127.0.0.1:\(port)/ping") else { return done(nil, "") }
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 2
         URLSession(configuration: config).dataTask(with: url) { body, _, _ in
             let answer = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            DispatchQueue.main.async { done(answer?["app"] as? String == "haul" ? port : nil, key) }
+            DispatchQueue.main.async {
+                (self.gate, self.gateKey) = (gate, gateKey)
+                done(answer?["app"] as? String == "haul" ? port : nil, key)
+            }
         }.resume()
     }
 
     private func show(_ port: Int, _ key: String) {
-        self.port = port
+        (self.port, self.key) = (port, key)
+        // From macOS 14 on, every website in Haul's windows goes out through Haul's gate, also when signing in.
+        if guardLine(.default(), gate, gateKey) {
+            web.configuration.userContentController.addUserScript(WKUserScript(source: "window.haulGated = true", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/#key=\(key)")!))
     }
 
@@ -146,6 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         web.evaluateJavaScript("haulOpen(\(text)[0]); 0", completionHandler: nil)
     }
 
+    private func openBrowser() {
+        let app = Bundle.main.resourceURL!.appendingPathComponent("app")
+        browser = BrowserWindow(app: app, address: "http://127.0.0.1:\(port)", key: key, gate: gate, gateKey: gateKey) { self.browser = nil }
+    }
+
     private func showSafariSettings() {
         SFSafariApplication.showPreferencesForExtension(withIdentifier: "io.github.zubaerahmed13.haul.safari") { error in
             guard error != nil else { return }
@@ -167,7 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             netAllowed = body["ok"] as? Bool ?? false
             if !netAllowed {  // the VPN dropped: these windows would use the normal line
                 signIn?.close()
-                browser?.block()
+                if #available(macOS 14.0, *) {} else if let open = browser {  // here nothing else would hold the pages back
+                    open.close()
+                    web.evaluateJavaScript("toast('Your VPN is off, so the browser was closed.'); 0", completionHandler: nil)
+                }
             }
             return
         }
@@ -179,13 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if action == "safari" { return showSafariSettings() }
         guard netAllowed || action == "signout" else { return }
         if action == "browse" {
-            if browser == nil {
-                browser = BrowserWindow(hook: Bundle.main.resourceURL!.appendingPathComponent("app/grab.js"), file: file) { pick in
-                    guard let json = try? JSONSerialization.data(withJSONObject: pick), let text = String(data: json, encoding: .utf8) else { return }
-                    self.window.makeKeyAndOrderFront(nil)
-                    self.web.evaluateJavaScript("haulGrab(\(text)); 0", completionHandler: nil)
-                }
-            }
+            if browser == nil { openBrowser() }
             browser?.show()
         } else if action == "signout" {
             SignInWindow.signOut(file) { self.web.evaluateJavaScript("refresh()", completionHandler: nil) }
@@ -213,11 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             self.ready = true
             self.passLink()
         }
-        if let page = ProcessInfo.processInfo.environment["HAUL_TEST_PAGE"], let out = ProcessInfo.processInfo.environment["HAUL_TEST_OUT"] {
-            browser = BrowserWindow(hook: Bundle.main.resourceURL!.appendingPathComponent("app/grab.js"), file: data.appendingPathComponent("cookies.txt")) { _ in }
-            browser?.test(page) { found in
-                try? JSONSerialization.data(withJSONObject: found).write(to: URL(fileURLWithPath: out))
-            }
+        if let file = ProcessInfo.processInfo.environment["HAUL_TEST_SCRIPT"], let out = ProcessInfo.processInfo.environment["HAUL_TEST_OUT"],
+           let script = try? String(contentsOfFile: file, encoding: .utf8) {
+            openBrowser()
+            browser?.show()
+            browser?.test(script, URL(fileURLWithPath: out))
         }
         // Used by the automatic test: save a picture of the window's content.
         guard let path = ProcessInfo.processInfo.environment["HAUL_SNAPSHOT"] else { return }
@@ -374,188 +386,402 @@ final class SignInWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKHTTPCookie
     }
 }
 
-/// A plain browser that notices which videos a page loads and offers them for download.
-final class BrowserWindow: NSObject, NSTextFieldDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
-    private struct Found { let url, kind, ref, title, agent: String }
-    private let window: NSWindow
-    private let web: WKWebView
-    private let file: URL
-    private let pick: ([String: Any]) -> Void
-    private let address = NSTextField()
-    private let download = NSButton(title: "Download", target: nil, action: nil)
-    private var found: [Found] = []
-    private var watch: [NSKeyValueObservation] = []
-    private var blocked = false
+/// Sends the websites of this store through Haul's gate, which only lets them out through your VPN or Tor if you chose that.
+@discardableResult
+func guardLine(_ store: WKWebsiteDataStore, _ gate: Int, _ key: String) -> Bool {
+    guard #available(macOS 14.0, *), gate > 0, let port = NWEndpoint.Port(rawValue: UInt16(gate)) else { return false }
+    var way = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port))
+    way.applyCredential(username: "haul", password: key)
+    way.allowFailover = false
+    store.proxyConfigurations = [way]
+    return true
+}
 
-    init(hook: URL, file: URL, pick: @escaping ([String: Any]) -> Void) {
-        self.file = file
-        self.pick = pick
-        let config = WKWebViewConfiguration()
-        config.applicationNameForUserAgent = "Version/18.6 Safari/605.1.15"
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        if let code = try? String(contentsOf: hook, encoding: .utf8) {
-            config.userContentController.addUserScript(WKUserScript(source: code, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+/// A web page whose right-click menu can hand things to Haul.
+final class PageView: WKWebView {
+    var extras: () -> [NSMenuItem] = { [] }
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        for item in menu.items where ["WKMenuItemIdentifierDownloadImage", "WKMenuItemIdentifierDownloadLinkedFile", "WKMenuItemIdentifierDownloadMedia",
+                                      "WKMenuItemIdentifierOpenLinkInNewWindow", "WKMenuItemIdentifierOpenImageInNewWindow"].contains(item.identifier?.rawValue ?? "") {
+            menu.removeItem(item)
         }
-        web = WKWebView(frame: .zero, configuration: config)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+        let mine = extras()
+        for (n, item) in mine.enumerated() { menu.insertItem(item, at: n) }
+        if !mine.isEmpty { menu.insertItem(.separator(), at: mine.count) }
+    }
+}
+
+/// The lower part of the window belongs to the web page, the rest to the bar.
+final class Frame: NSView {
+    var arrange: () -> Void = {}
+    override var isFlipped: Bool { true }
+    override func layout() { super.layout(); arrange() }
+}
+
+/// Haul's browser. The bar, the tabs and the choices are a page of Haul itself (app/browser.html);
+/// this part shows the websites below it and tells that page what happens in them.
+final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+    private final class Tab {
+        let id: String, web: PageView, secret: Bool
+        var watch: [NSKeyValueObservation] = []
+        var link = "", picture = ""
+        init(_ id: String, _ web: PageView, _ secret: Bool) { (self.id, self.web, self.secret) = (id, web, secret) }
+    }
+    // Video calls in a page could tell your real address in spite of a VPN. A browser for downloading does not need them.
+    private static let noCalls = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
+    private static let spot = """
+        addEventListener('contextmenu', e => { const p = e.composedPath(), a = p.find(n => n.tagName === 'A' && n.href), i = p.find(n => n.tagName === 'IMG');
+        webkit.messageHandlers.spot.postMessage({ link: a ? String(a.href) : '', picture: i ? String(i.currentSrc || i.src) : '' }) }, true)
+        """
+    private static let agent = "Version/18.6 Safari/605.1.15"
+    private let window: NSWindow
+    private let frame = Frame()
+    private let shell: WKWebView
+    private let address: String, gate: Int, gateKey: String, gone: () -> Void
+    private let hook: String
+    private var tabs: [Tab] = []
+    private var shown: Tab?
+    private var secretStore: WKWebsiteDataStore?
+    private var rules: WKContentRuleList?
+    private var ads = true, top: CGFloat = 88, right: CGFloat = 0, popups = 0
+    private var keys: Any?
+
+    init(app: URL, address: String, key: String, gate: Int, gateKey: String, gone: @escaping () -> Void) {
+        (self.address, self.gate, self.gateKey, self.gone) = (address, gate, gateKey, gone)
+        hook = (try? String(contentsOf: app.appendingPathComponent("grab.js"), encoding: .utf8)) ?? ""
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()  // Haul's own page lives apart from the websites
+        config.applicationNameForUserAgent = Self.agent
+        shell = WKWebView(frame: .zero, configuration: config)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 800),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
-        config.userContentController.add(self, name: "found")
-        web.uiDelegate = self
-        web.navigationDelegate = self
-        web.allowsBackForwardNavigationGestures = true
-        window.title = "Browse"
+        config.userContentController.add(self, name: "chrome")
+        shell.navigationDelegate = self
+        frame.addSubview(shell)
+        frame.arrange = { [weak self] in self?.arrange() }
+        window.title = "Haul"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 560, height: 400)
-        window.setFrameAutosaveName("Browse")
-
-        func button(_ symbol: String, _ label: String, _ action: Selector, _ target: AnyObject) -> NSButton {
-            let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: target, action: action)
-            b.bezelStyle = .rounded
-            b.toolTip = label
-            return b
-        }
-        address.placeholderString = "Search or enter an address"
-        address.delegate = self
-        address.font = .systemFont(ofSize: 13)
-        address.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        address.cell?.isScrollable = true
-        download.bezelStyle = .rounded
-        download.target = self
-        download.action = #selector(showFound)
-        let bar = NSStackView(views: [button("chevron.left", "Back", #selector(WKWebView.goBack(_:)), web),
-                                      button("chevron.right", "Forward", #selector(WKWebView.goForward(_:)), web),
-                                      button("arrow.clockwise", "Reload", #selector(WKWebView.reload(_:)), web), address, download])
-        bar.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
-        let content = NSView()
-        for view in [bar, web] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(view)
-            view.leadingAnchor.constraint(equalTo: content.leadingAnchor).isActive = true
-            view.trailingAnchor.constraint(equalTo: content.trailingAnchor).isActive = true
-        }
-        bar.topAnchor.constraint(equalTo: content.topAnchor).isActive = true
-        web.topAnchor.constraint(equalTo: bar.bottomAnchor).isActive = true
-        web.bottomAnchor.constraint(equalTo: content.bottomAnchor).isActive = true
-        window.contentView = content
+        window.minSize = NSSize(width: 780, height: 500)
+        window.contentView = frame
+        window.delegate = self
         window.center()
-        watch = [
-            web.observe(\.url) { [weak self] web, _ in
-                guard let self = self, let url = web.url, url.scheme != "about" else { return }
-                if self.address.currentEditor() == nil { self.address.stringValue = url.absoluteString }
-            },
-            web.observe(\.title) { [weak self] web, _ in self?.window.title = web.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Browse" },
-        ]
-        refresh()
+        window.setFrameAutosaveName("Browser")
+        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in self?.pressed(event) == true ? nil : event }
+        let hosts = ((try? String(contentsOf: app.appendingPathComponent("ads.txt"), encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace)
+        let list = hosts.map { host -> [String: Any] in
+            ["trigger": ["url-filter": "^https?://([^/:]+\\.)?" + host.replacingOccurrences(of: ".", with: "\\.") + "[/:]", "load-type": ["third-party"]], "action": ["type": "block"]]
+        }
+        if let raw = try? JSONSerialization.data(withJSONObject: list), let text = String(data: raw, encoding: .utf8) {
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "haul-ads", encodedContentRuleList: text) { [weak self] done, error in
+                if let error = error { NSLog("Haul: %@", error.localizedDescription) }
+                self?.rules = done
+                self?.applyAds()
+            }
+        }
+        shell.load(URLRequest(url: URL(string: "\(address)/browser#key=\(key)")!))
     }
 
     func show() {
-        blocked = false
         window.makeKeyAndOrderFront(nil)
-        if web.url == nil || web.url?.scheme == "about" { window.makeFirstResponder(address) }
+        if shown == nil { window.makeFirstResponder(shell) }
     }
 
-    func block() {
-        blocked = true
-        web.stopLoading()
-        web.loadHTMLString("<body style='font:16px system-ui;padding:3em'><h2>Your VPN is off</h2><p>This page was closed so that nothing goes over your normal line. Connect your VPN, then click Browse again.", baseURL: nil)
+    func close() { window.close() }
+
+    func windowWillClose(_ note: Notification) {
+        if let keys = keys { NSEvent.removeMonitor(keys) }
+        keys = nil
+        tabs.forEach { drop($0) }
+        shell.configuration.userContentController.removeAllScriptMessageHandlers()
+        shell.stopLoading()
+        shell.loadHTMLString("", baseURL: nil)
+        gone()
     }
 
-    func open(_ text: String) {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, !blocked else { return }
-        var target = URL(string: t.contains("://") ? t : "https://" + t)
-        if t.contains(" ") || !t.contains(".") || target?.host == nil {
-            var search = URLComponents(string: "https://duckduckgo.com/")!
-            search.queryItems = [URLQueryItem(name: "q", value: t)]
-            target = search.url
+    private func tell(_ message: [String: Any]) {
+        guard let raw = try? JSONSerialization.data(withJSONObject: message), let text = String(data: raw, encoding: .utf8) else { return }
+        shell.evaluateJavaScript("window.fromNative && fromNative(\(text)); 0", completionHandler: nil)
+    }
+
+    private func arrange() {
+        shell.frame = frame.bounds
+        shown?.web.frame = NSRect(x: 0, y: top, width: max(50, frame.bounds.width - right), height: max(50, frame.bounds.height - top))
+    }
+
+    private func isWeb(_ url: URL?) -> Bool { ["http", "https"].contains(url?.scheme?.lowercased() ?? "") }
+    private func tab(of web: WKWebView?) -> Tab? { tabs.first { $0.web === web } }
+
+    // MARK: what the bar and the pages say
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let m = message.body as? [String: Any] else { return }
+        if message.name == "chrome" {
+            guard message.webView === shell, message.frameInfo.isMainFrame, address == "http://\(message.frameInfo.securityOrigin.host):\(message.frameInfo.securityOrigin.port)" else { return }
+            return act(m)
         }
-        if let url = target, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { web.load(URLRequest(url: url)) }
+        guard let t = tab(of: message.webView) else { return }
+        if message.name == "spot" {
+            (t.link, t.picture) = (m["link"] as? String ?? "", m["picture"] as? String ?? "")
+        } else if let url = m["url"] as? String, url.count < 6001, isWeb(URL(string: url)) {
+            // A page can report anything, so this is only ever a suggestion in the list.
+            tell(["ev": "found", "tab": t.id, "url": url, "kind": m["kind"] as? String ?? "", "ref": String((m["ref"] as? String ?? "").prefix(4000))])
+        }
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        open(address.stringValue)
-        window.makeFirstResponder(web)
+    private func act(_ m: [String: Any]) {
+        let t = tabs.first { $0.id == m["tab"] as? String }
+        let text = m["text"] as? String ?? ""
+        switch m["do"] as? String ?? "" {
+        case "open": make(m["tab"] as? String ?? "", secret: m["priv"] as? Bool ?? false)
+        case "go":
+            guard let t = t else { return }
+            guard let url = URL(string: m["url"] as? String ?? ""), isWeb(url) else { return tell(["ev": "fail", "tab": t.id, "text": "This is not a valid address."]) }
+            t.web.load(URLRequest(url: url))
+            window.makeFirstResponder(t.web)
+        case "back": t?.web.goBack()
+        case "forward": t?.web.goForward()
+        case "reload": t?.web.reload()
+        case "stop": t?.web.stopLoading()
+        case "close": if let t = t { drop(t) }
+        case "zoom": t?.web.pageZoom = m["by"] as? Double ?? 1
+        case "place":
+            (top, right) = (CGFloat(m["top"] as? Double ?? 88), CGFloat(m["right"] as? Double ?? 0))
+            shown = t
+            for x in tabs { x.web.isHidden = x !== t }
+            arrange()
+        case "find":
+            guard let t = t else { return }
+            if text.isEmpty { t.web.evaluateJavaScript("getSelection().removeAllRanges(); 0", completionHandler: nil); return }
+            let look = WKFindConfiguration()
+            look.backwards = m["back"] as? Bool ?? false
+            let next = m["next"] as? Bool ?? false
+            t.web.evaluateJavaScript(next ? "0" : "getSelection().rangeCount && getSelection().collapseToStart(); 0") { _, _ in t.web.find(text, configuration: look) { _ in } }
+        case "cookies":
+            let id = m["id"] as? String ?? "", site = m["site"] as? String ?? "?"
+            guard let t = t else { return tell(["ev": "cookies", "id": id, "list": []]) }
+            t.web.configuration.websiteDataStore.httpCookieStore.getAllCookies { all in
+                let mine = all.filter { ("." + $0.domain.drop { $0 == "." }).hasSuffix("." + site) }
+                self.tell(["ev": "cookies", "id": id, "list": mine.map { ["name": $0.name, "value": $0.value, "domain": $0.domain, "path": $0.path, "secure": $0.isSecure,
+                                                                          "httpOnly": $0.isHTTPOnly, "until": Int($0.expiresDate?.timeIntervalSince1970 ?? 0)] as [String: Any] }])
+            }
+        case "ads": ads = m["on"] as? Bool ?? true; applyAds()
+        case "clear": WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        case "copy": NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+        case "title": window.title = text
+        default: break
+        }
+    }
+
+    private func applyAds() {
+        for t in tabs {
+            let c = t.web.configuration.userContentController
+            c.removeAllContentRuleLists()
+            if ads, let rules = rules { c.add(rules) }
+        }
+    }
+
+    private func pressed(_ e: NSEvent) -> Bool {
+        guard e.window === window else { return false }
+        let mods = e.modifierFlags.intersection([.command, .option, .control])
+        if mods == .control, e.keyCode == 48 { tell(["ev": "key", "k": "Tab", "shift": e.modifierFlags.contains(.shift)]); return true }
+        guard mods == .command, let k = e.charactersIgnoringModifiers?.lowercased(), k.count == 1, "tnwlfrdyj+=-0123456789[]".contains(k) else { return false }
+        if "tnlf".contains(k) { window.makeFirstResponder(shell) }
+        tell(["ev": "key", "k": k, "shift": e.modifierFlags.contains(.shift)])
         return true
     }
 
-    // Everything a page reports is only shown in the menu; nothing downloads without a click.
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let m = message.body as? [String: Any], let url = m["url"] as? String, url.count < 6001,
-              let scheme = URL(string: url)?.scheme, ["http", "https"].contains(scheme) else { return }
-        let text = { (key: String) in String((m[key] as? String ?? "").prefix(key == "ref" ? 4000 : 400)) }
-        if found.contains(where: { $0.url == url }) { return }
-        if found.count >= 60 { found.removeFirst() }
-        found.append(Found(url: url, kind: text("kind"), ref: text("ref"), title: text("title"), agent: text("agent")))
-        refresh()
-    }
+    // MARK: tabs
 
-    private func refresh() {
-        download.title = found.isEmpty ? "Download" : "Download (\(found.count) found)"
-    }
-
-    @objc private func showFound() {
-        let menu = NSMenu()
-        func add(_ title: String, _ address: String?) {
-            let item = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = address
-            menu.addItem(item)
-        }
-        add("This page or post", nil)
-        menu.addItem(.separator())
-        if found.isEmpty {
-            menu.addItem(withTitle: "No video seen yet. Press play in the page, then look here again.", action: nil, keyEquivalent: "")
-        }
-        // Adaptive streams hold every quality, so they come first.
-        let order = ["m3u8": 0, "mpd": 1]
-        for (_, f) in found.enumerated().sorted(by: { (order[$0.element.kind] ?? 2, $0.offset) < (order[$1.element.kind] ?? 2, $1.offset) }) {
-            let u = URL(string: f.url)
-            let what = order[f.kind] == nil ? "File" : "Stream, all qualities"
-            add("\(what): \(u?.lastPathComponent.prefix(50) ?? "video") from \(u?.host ?? "")", f.url)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: download.bounds.height + 4), in: download)
-    }
-
-    @objc private func choose(_ item: NSMenuItem) {
-        let chosen = found.first { $0.url == item.representedObject as? String }
-        web.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-            SignInWindow.write(cookies, to: self.file)
-            if chosen == nil {
-                if let url = self.web.url, url.scheme != "about" { self.pick(["page": true, "url": url.absoluteString]) }
-            } else if let f = chosen {
-                self.pick(["url": f.url, "ref": f.ref, "title": self.web.title.flatMap { $0.isEmpty ? nil : $0 } ?? f.title, "agent": f.agent])
+    private func make(_ id: String, secret: Bool) {
+        let config = WKWebViewConfiguration()
+        if secret {
+            if secretStore == nil {
+                secretStore = .nonPersistent()
+                guardLine(secretStore!, gate, gateKey)
             }
+            config.websiteDataStore = secretStore!
         }
+        config.applicationNameForUserAgent = Self.agent
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false  // no pop-ups you did not ask for
+        if #available(macOS 12.3, *) { config.preferences.isElementFullscreenEnabled = true }
+        let c = config.userContentController
+        c.addUserScript(WKUserScript(source: Self.noCalls, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        c.addUserScript(WKUserScript(source: hook, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        c.addUserScript(WKUserScript(source: Self.spot, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+        c.add(self, name: "found")
+        c.add(self, contentWorld: .defaultClient, name: "spot")
+        if ads, let rules = rules { c.add(rules) }
+        adopt(PageView(frame: .zero, configuration: config), id, secret)
     }
 
-    func webView(_ web: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        found = []
-        refresh()
+    private func adopt(_ web: PageView, _ id: String, _ secret: Bool) {
+        let t = Tab(id, web, secret)
+        web.uiDelegate = self
+        web.navigationDelegate = self
+        web.allowsBackForwardNavigationGestures = true
+        web.allowsMagnification = true
+        web.isHidden = true
+        web.extras = { [weak self, weak t] in
+            guard let self = self, let t = t else { return [] }
+            var out: [NSMenuItem] = []
+            func add(_ title: String, _ what: String, _ url: String) {
+                let item = NSMenuItem(title: title, action: #selector(BrowserWindow.chosen(_:)), keyEquivalent: "")
+                (item.target, item.representedObject) = (self, ["ev": "link", "tab": t.id, "what": what, "url": url])
+                out.append(item)
+            }
+            if self.isWeb(URL(string: t.link)) { add("Download Link with Haul", "download", t.link); add("Open in New Tab", "open", t.link) }
+            if self.isWeb(URL(string: t.picture)) { add("Download Picture with Haul", "picture", t.picture) }
+            return out
+        }
+        let report: (Any, Any) -> Void = { [weak self, weak t] _, _ in if let t = t { self?.report(t) } }
+        t.watch = [web.observe(\.url) { report($0, $1) }, web.observe(\.title) { report($0, $1) }, web.observe(\.canGoBack) { report($0, $1) }, web.observe(\.canGoForward) { report($0, $1) }]
+        tabs.append(t)
+        frame.addSubview(web)
     }
 
-    func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let scheme = action.request.url?.scheme?.lowercased() ?? ""
-        decisionHandler(["http", "https", "about", "blob", "data"].contains(scheme) && !(blocked && scheme.hasPrefix("http")) ? .allow : .cancel)
+    @objc private func chosen(_ item: NSMenuItem) { if let m = item.representedObject as? [String: Any] { tell(m) } }
+
+    private func report(_ t: Tab, loading: Bool? = nil) {
+        var m: [String: Any] = ["ev": "page", "tab": t.id, "back": t.web.canGoBack, "forward": t.web.canGoForward, "title": t.web.title ?? ""]
+        if let url = t.web.url, isWeb(url) { m["url"] = url.absoluteString }
+        if let loading = loading { m["loading"] = loading }
+        tell(m)
     }
 
-    // Links that open a new tab stay here; advertising pop-ups are dropped.
-    func webView(_ web: WKWebView, createWebViewWith config: WKWebViewConfiguration, for action: WKNavigationAction,
-                 windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if action.navigationType == .linkActivated { web.load(action.request) }
-        return nil
+    private func drop(_ t: Tab) {
+        t.watch = []
+        t.web.stopLoading()
+        (t.web.uiDelegate, t.web.navigationDelegate) = (nil, nil)
+        t.web.removeFromSuperview()
+        tabs.removeAll { $0 === t }
+        if shown === t { shown = nil }
+        if !tabs.contains(where: { $0.secret }) { secretStore = nil }  // now the sites have forgotten you
     }
 
-    /// Used by the automatic test.
-    func test(_ page: String, _ done: @escaping ([[String: String]]) -> Void) {
-        show()
-        open(page)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-            self.web.evaluateJavaScript("document.querySelectorAll('video').forEach(v => { v.muted = true; v.play() }); 0", completionHandler: nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { done(self.found.map { ["url": $0.url, "kind": $0.kind, "ref": $0.ref] }) }
+    // MARK: pages
+
+    func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = action.request.url, scheme = url?.scheme?.lowercased() ?? ""
+        if web === shell { return decisionHandler(url?.absoluteString.hasPrefix(address + "/") == true || scheme == "about" ? .allow : .cancel) }
+        guard let t = tab(of: web), let url = url else { return decisionHandler(.cancel) }
+        if scheme == "magnet" {
+            tell(["ev": "link", "tab": t.id, "what": "download", "url": url.absoluteString])
+            return decisionHandler(.cancel)
+        }
+        guard ["http", "https", "about", "blob", "data"].contains(scheme) else {
+            if action.navigationType == .linkActivated { tell(["ev": "say", "tab": t.id, "text": "This link wants to open another app. Haul stays here."]) }
+            return decisionHandler(.cancel)
+        }
+        if action.shouldPerformDownload {
+            guard isWeb(url) else { return decisionHandler(.download) }
+            tell(["ev": "file", "tab": t.id, "url": url.absoluteString, "name": url.lastPathComponent])
+            return decisionHandler(.cancel)
+        }
+        if action.targetFrame?.isMainFrame == true, isWeb(url) { tell(["ev": "start", "tab": t.id]) }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ web: WKWebView, decidePolicyFor answer: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let disposition = (answer.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        guard web !== shell, let t = tab(of: web), !answer.canShowMIMEType || disposition.hasPrefix("attachment") else { return decisionHandler(.allow) }
+        guard let url = answer.response.url, isWeb(url) else { return decisionHandler(.download) }
+        tell(["ev": "file", "tab": t.id, "url": url.absoluteString, "name": answer.response.suggestedFilename ?? "", "size": max(0, answer.response.expectedContentLength), "alone": !isWeb(web.backForwardList.currentItem?.url)])
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { if let t = tab(of: web) { report(t, loading: false) } }
+    func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(web, error) }
+    func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(web, error) }
+    func webViewWebContentProcessDidTerminate(_ web: WKWebView) {
+        if let t = tab(of: web) { tell(["ev": "fail", "tab": t.id, "text": "This page stopped working."]) }
+    }
+
+    private func failed(_ web: WKWebView, _ error: Error) {
+        guard let t = tab(of: web) else { return }
+        let e = error as NSError
+        if e.code == NSURLErrorCancelled || (e.domain == "WebKitErrorDomain" && [102, 204].contains(e.code)) { return report(t, loading: false) }
+        tell(["ev": "fail", "tab": t.id, "text": e.localizedDescription])
+    }
+
+    // "Continue with ..." buttons need a real second window; it becomes a tab.
+    func webView(_ web: WKWebView, createWebViewWith config: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard let from = tab(of: web), tabs.count < 60 else { return nil }
+        popups += 1
+        let fresh = PageView(frame: .zero, configuration: config), id = "n\(popups)"
+        adopt(fresh, id, from.secret)
+        tell(["ev": "opened", "tab": id, "from": from.id, "url": action.request.url?.absoluteString ?? ""])
+        return fresh
+    }
+
+    func webViewDidClose(_ web: WKWebView) {
+        guard let t = tab(of: web) else { return }
+        tell(["ev": "closed", "tab": t.id])
+        drop(t)
+    }
+
+    func webView(_ web: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+
+    func webView(_ web: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        ask(frame, message, cancel: false) { _ in completionHandler() }
+    }
+
+    func webView(_ web: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        ask(frame, message, cancel: true, then: completionHandler)
+    }
+
+    private func ask(_ from: WKFrameInfo, _ message: String, cancel: Bool, then: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "\(from.securityOrigin.host) says"
+        alert.informativeText = String(message.prefix(1000))
+        alert.addButton(withTitle: "OK")
+        if cancel { alert.addButton(withTitle: "Cancel") }
+        alert.beginSheetModal(for: window) { then($0 == .alertFirstButtonReturn) }
+    }
+
+    func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
+
+    // MARK: files that a page makes itself. Everything else goes to Haul.
+
+    func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ web: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename name: String, completionHandler: @escaping (URL?) -> Void) {
+        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0], parts = (name as NSString)
+        var target = folder.appendingPathComponent(name), n = 2
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = folder.appendingPathComponent("\(parts.deletingPathExtension) (\(n))" + (parts.pathExtension.isEmpty ? "" : ".\(parts.pathExtension)"))
+            n += 1
+        }
+        completionHandler(target)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) { if let t = shown { tell(["ev": "say", "tab": t.id, "text": "Saved in your Downloads folder."]) } }
+
+    /// Used by the automatic test: runs a script in the bar and writes down its answer and a picture of the bar.
+    func test(_ script: String, _ out: URL) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            self.shell.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { result in
+                var text = ""
+                switch result {
+                case .success(let value): text = value as? String ?? "\(value)"
+                case .failure(let error): text = "\(error)"
+                }
+                self.shell.takeSnapshot(with: nil) { image, _ in
+                    if let tiff = image?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                        try? rep.representation(using: .png, properties: [:])?.write(to: out.deletingPathExtension().appendingPathExtension("png"))
+                    }
+                    try? text.data(using: .utf8)?.write(to: out)
+                }
+            }
         }
     }
 }

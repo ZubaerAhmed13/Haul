@@ -26,6 +26,8 @@ import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.ServiceWorkerController
 import android.webkit.URLUtil
@@ -37,15 +39,20 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.EditText
+import android.widget.Filter
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -57,8 +64,9 @@ import java.io.ByteArrayInputStream
 class BrowserActivity : Activity() {
     companion object {
         var current: BrowserActivity? = null
-        /** What was chosen for downloading, as JSON for the interface. */
-        var picked: String? = null
+        private const val PRIVATE = "private"
+        private val ENGINES = linkedMapOf("DuckDuckGo" to "https://duckduckgo.com/?q=", "Startpage" to "https://www.startpage.com/do/search?q=",
+            "Brave Search" to "https://search.brave.com/search?q=", "Google" to "https://www.google.com/search?q=")
         private const val UPLOAD = 1
         private val MEDIA = Regex("""\.(m3u8|mpd|mp4|webm|m4v|mov|mkv|mp3|m4a|flac|ogg)$""", RegexOption.IGNORE_CASE)
         private val PIECE = Regex("""(?:^|[/_.-])(?:seg|segment|chunk|frag|init)[\w-]*\.(?:mp4|m4a|webm)$|\.(?:ts|m4s|cmf[va]|aac|vtt)$""", RegexOption.IGNORE_CASE)
@@ -72,7 +80,7 @@ class BrowserActivity : Activity() {
     }
 
     private class Found(val url: String, val kind: String, val ref: String)
-    private inner class Tab(val web: WebView) {
+    private inner class Tab(val web: WebView, val secret: Boolean) {
         var title = "New tab"
         var url = ""
         val found = LinkedHashMap<String, Found>()
@@ -86,7 +94,12 @@ class BrowserActivity : Activity() {
     private val tabs = mutableListOf<Tab>()
     private lateinit var tab: Tab
     private lateinit var holder: FrameLayout
-    private lateinit var address: EditText
+    private lateinit var address: AutoCompleteTextView
+    private lateinit var seek: LinearLayout
+    private lateinit var body: FrameLayout
+    /** The choices for one download, on top of the page. */
+    private var sheet: View? = null
+    private var sheetWeb: WebView? = null
     private lateinit var count: TextView
     private lateinit var grab: Button
     private lateinit var progress: ProgressBar
@@ -107,7 +120,8 @@ class BrowserActivity : Activity() {
         super.onCreate(saved)
         current = this
         blockAds = Engine.prefs().getBoolean("block_ads", true)
-        address = EditText(this).apply {
+        forgetPrivate()  // in case Haul was closed the hard way
+        address = AutoCompleteTextView(this).apply {
             hint = "Search or enter an address"
             setHintTextColor(0xFFB9CBE4.toInt())
             setTextColor(Color.WHITE)
@@ -120,6 +134,10 @@ class BrowserActivity : Activity() {
             background = GradientDrawable().apply { setColor(0xFF24528C.toInt()); cornerRadius = dp(20).toFloat() }
             setPadding(dp(16), 0, dp(16), 0)
             setOnEditorActionListener { _, _, _ -> go(text.toString()); true }
+            threshold = 1
+            val hints = Hints()
+            setAdapter(hints)
+            setOnItemClickListener { _, _, i, _ -> hints.at(i)?.let { load(it) } }
             setOnFocusChangeListener { _, on -> if (!shut) setText(if (on) tab.url else short(tab.url)) }
         }
         count = TextView(this).apply {
@@ -166,7 +184,31 @@ class BrowserActivity : Activity() {
             background = RippleDrawable(ColorStateList.valueOf(0x33000000), GradientDrawable().apply { setColor(getColor(R.color.buoy)); cornerRadius = dp(18).toFloat() }, null)
             setOnClickListener { if (signin.isNotEmpty()) leave() else askPage(tab) { if (!isFinishing) showFound() } }
         }
-        val page = FrameLayout(this).apply {
+        seek = LinearLayout(this).apply {
+            setBackgroundColor(getColor(R.color.bar))
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            val field = EditText(this@BrowserActivity).apply {
+                hint = "Find in this page"
+                setHintTextColor(0xFFB9CBE4.toInt())
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                isSingleLine = true
+                background = null
+                imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                setOnEditorActionListener { _, _, _ -> tab.web.findNext(true); true }
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { if (!shut) tab.web.findAllAsync(s.toString()) }
+                    override fun afterTextChanged(s: android.text.Editable?) {}
+                })
+            }
+            addView(field, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(12) })
+            addView(small("Previous") { tab.web.findNext(false) })
+            addView(small("Next") { tab.web.findNext(true) })
+            addView(small("Close") { endSeek() })
+        }
+        body = FrameLayout(this).apply {
             addView(holder, MATCH_PARENT, MATCH_PARENT)
             addView(progress, FrameLayout.LayoutParams(MATCH_PARENT, dp(4), Gravity.TOP))
             addView(grab, FrameLayout.LayoutParams(WRAP_CONTENT, dp(56), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(18), dp(20)) })
@@ -175,7 +217,8 @@ class BrowserActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(bar, MATCH_PARENT, WRAP_CONTENT)
-            addView(page, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(seek, MATCH_PARENT, WRAP_CONTENT)
+            addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
         Engine.watchers.add(watcher)
         shut = !Engine.browserAllowed
@@ -203,12 +246,67 @@ class BrowserActivity : Activity() {
         setOnClickListener(then)
     }
 
+    private fun small(text: String, then: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+        this.text = text
+        isAllCaps = false
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(10), 0, dp(10), 0)
+        setTextColor(Color.WHITE)
+        setOnClickListener { if (!shut) then() }
+    }
+
+    private fun endSeek() {
+        seek.visibility = View.GONE
+        if (!shut) tab.web.clearMatches()
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(seek.windowToken, 0)
+    }
+
+    /** Pages you know, while you type an address. They never leave this phone. */
+    private inner class Hints : ArrayAdapter<String>(this, android.R.layout.simple_list_item_2, android.R.id.text1) {
+        private var shown = listOf<Pair<String, String>>()
+        fun at(i: Int) = shown.getOrNull(i)?.second
+        override fun getCount() = shown.size
+        override fun getItem(i: Int) = shown.getOrNull(i)?.second
+        override fun getView(i: Int, old: View?, parent: android.view.ViewGroup): View = super.getView(i, old, parent).apply {
+            findViewById<TextView>(android.R.id.text1).run { text = shown.getOrNull(i)?.first; isSingleLine = true; textSize = 16f }
+            findViewById<TextView>(android.R.id.text2).run { text = shown.getOrNull(i)?.second?.substringAfter("://"); isSingleLine = true }
+        }
+        override fun getFilter() = object : Filter() {
+            override fun performFiltering(typed: CharSequence?): FilterResults {
+                val words = typed.toString().lowercase().split(' ').filter { it.isNotEmpty() }
+                val all = if (words.isEmpty()) listOf() else (pagesOf("bookmarks") + pagesOf("history")).distinctBy { it.second }
+                    .filter { p -> words.all { it in (p.first + " " + p.second).lowercase() } }.take(6)
+                return FilterResults().apply { values = all; count = all.size }
+            }
+            @Suppress("UNCHECKED_CAST")
+            override fun publishResults(typed: CharSequence?, found: FilterResults?) {
+                shown = found?.values as? List<Pair<String, String>> ?: listOf()
+                notifyDataSetChanged()
+            }
+            override fun convertResultToString(value: Any?) = value as? String ?: ""
+        }
+    }
+
     // tabs
 
+    private val privatePossible get() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    /** What sites stored in private tabs. It is gone as soon as the last one is closed. */
+    private fun forgetPrivate() {
+        if (!privatePossible || PRIVATE !in ProfileStore.getInstance().allProfileNames) return
+        try { ProfileStore.getInstance().getProfile(PRIVATE)?.run { cookieManager.removeAllCookies(null); webStorage.deleteAllData() } } catch (_: IllegalStateException) {}
+        try { ProfileStore.getInstance().deleteProfile(PRIVATE) } catch (_: IllegalStateException) {}
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun make(): Tab {
+    private fun make(secret: Boolean = false): Tab {
         val w = WebView(this)
-        val t = Tab(w)
+        if (secret) {
+            WebViewCompat.setProfile(w, PRIVATE)  // must come first
+            ProfileStore.getInstance().getProfile(PRIVATE)?.serviceWorkerController?.serviceWorkerWebSettings?.blockNetworkLoads = !Engine.browserAllowed
+        }
+        val t = Tab(w, secret)
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -228,7 +326,7 @@ class BrowserActivity : Activity() {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, false)
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) WebViewCompat.addDocumentStartJavaScript(w, NO_CALLS, setOf("*"))
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, false)
+        jar(t).setAcceptThirdPartyCookies(w, false)
         w.webViewClient = Client(t)
         w.webChromeClient = Chrome(t)
         w.setDownloadListener { url, agent, disposition, type, length -> file(t, url, agent, disposition, type, length) }
@@ -237,9 +335,11 @@ class BrowserActivity : Activity() {
         return t
     }
 
-    private fun open(url: String?): Tab {
+    private fun jar(t: Tab): CookieManager = (if (t.secret) ProfileStore.getInstance().getProfile(PRIVATE)?.cookieManager else null) ?: CookieManager.getInstance()
+
+    private fun open(url: String?, secret: Boolean = false): Tab {
         if (tabs.size >= 12) close(tabs.first { it !== tab })
-        val t = make()
+        val t = make(secret)
         tabs.add(t)
         show(t)
         if (url == null) home(t) else load(url)
@@ -257,13 +357,13 @@ class BrowserActivity : Activity() {
 
     private fun sleep() {
         if (shut) return
-        val real = tabs.filter { it.url.startsWith("http") }
+        val real = tabs.filter { it.url.startsWith("http") && !it.secret }
         Engine.prefs().edit().putString("tabs", JSONArray(real.map { JSONObject().put("url", it.url).put("title", it.title) }).toString())
             .putInt("tab", maxOf(0, real.indexOf(tab))).apply()
     }
 
     private fun show(t: Tab) {
-        if (::tab.isInitialized && tab !== t) tab.web.onPause()
+        if (::tab.isInitialized && tab !== t) { tab.web.onPause(); endSeek(); endSheet() }
         tab = t
         holder.removeAllViews()
         holder.addView(t.web, MATCH_PARENT, MATCH_PARENT)
@@ -277,15 +377,43 @@ class BrowserActivity : Activity() {
         tabs.remove(t)
         holder.removeView(t.web)
         t.web.destroy()
+        if (t.secret && tabs.none { it.secret }) forgetPrivate()
         if (tabs.isEmpty()) open(null) else if (tab === t) show(tabs[maxOf(0, i - 1)]) else paint()
     }
 
     private fun showTabs() {
         if (shut) return
-        val names = tabs.map { (if (it === tab) "● " else "") + it.title.ifBlank { short(it.url) } } + "New tab"
-        AlertDialog.Builder(this).setTitle("Tabs").setItems(names.toTypedArray()) { _, i -> if (i == tabs.size) open(null) else show(tabs[i]) }
-            .setNeutralButton("Close this tab") { _, _ -> close(tab) }
+        endSheet()
+        lateinit var box: AlertDialog
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), 0) }
+        for (t in tabs.toList()) list.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = RippleDrawable(ColorStateList.valueOf(0x22000000), GradientDrawable().apply { setColor(if (t === tab) getColor(R.color.ground) else Color.TRANSPARENT); cornerRadius = dp(10).toFloat() }, null)
+            setOnClickListener { box.dismiss(); show(t) }
+            addView(TextView(this@BrowserActivity).apply {
+                text = t.title.ifBlank { short(t.url) } + "\n" + (if (t.secret) "Private" else "") + (if (t.secret && t.url.isNotEmpty()) ", " else "") + short(t.url)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                textSize = 16f
+                setTextColor(getColor(R.color.ink))
+                setPadding(dp(14), dp(10), 0, dp(10))
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(ImageButton(this@BrowserActivity).apply {
+                setImageResource(R.drawable.ic_close)
+                imageTintList = ColorStateList.valueOf(getColor(R.color.ink))
+                contentDescription = "Close ${t.title}"
+                background = RippleDrawable(ColorStateList.valueOf(0x33888888), null, null)
+                setOnClickListener { val last = tabs.size == 1; close(t); if (last) box.dismiss() else list.removeView(parent as View) }
+            }, dp(48), dp(48))
+        }, MATCH_PARENT, WRAP_CONTENT)
+        box = AlertDialog.Builder(this).setTitle("Tabs").setView(ScrollView(this).apply { addView(list) })
+            .setPositiveButton("New tab") { _, _ -> open(null) }
+            .setNeutralButton("Private tab") { _, _ -> openPrivate() }
             .setNegativeButton("Close all") { _, _ -> tabs.toList().forEach { close(it) } }.show()
+    }
+
+    private fun openPrivate() {
+        if (privatePossible) open(null, true) else say("Private tabs need a newer “Android System WebView”. Update it in the Play Store.")
     }
 
     private fun home(t: Tab) {
@@ -297,11 +425,13 @@ class BrowserActivity : Activity() {
         val (ground, deck, ink) = if (dark) Triple("#0d1f38", "#15304f", "#e8f0fa") else Triple("#e6edf5", "#fff", "#0f2a4d")
         val links = sites.joinToString("") { (n, u) -> "<a href=\"${TextUtils.htmlEncode(u)}\">${TextUtils.htmlEncode(n)}</a>" }
         t.url = ""
-        t.title = "New tab"
+        t.title = if (t.secret) "Private tab" else "New tab"
+        val words = if (t.secret) "Private tab. Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it."
+            else "Open a page and play the video. Haul shows a button as soon as it finds something, and then you choose the version you want."
         t.web.loadDataWithBaseURL(null, """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>New tab</title>
             <style>body{margin:0;padding:26px 18px;background:$ground;color:$ink;font:17px/1.45 sans-serif}p{margin:0 0 20px}div{display:grid;grid-template-columns:1fr 1fr;gap:10px}
             a{background:$deck;color:$ink;text-decoration:none;padding:16px;border-radius:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style>
-            <p>Open a page and play the video. Haul shows a button as soon as it finds something to download.</p><div>$links</div>""", "text/html", "utf-8", null)
+            <p>$words</p><div>$links</div>""", "text/html", "utf-8", null)
     }
 
     // loading
@@ -316,12 +446,14 @@ class BrowserActivity : Activity() {
             t.startsWith("magnet:") -> return choose(JSONObject().put("page", true).put("url", t))
             Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(t) -> t
             ' ' !in t && Regex("""^[\w-]+(\.[\w-]+)+(:\d+)?([/?#].*)?$""").matches(t) -> "https://$t"
-            else -> "https://duckduckgo.com/?q=" + Uri.encode(t)
+            else -> (ENGINES[Engine.prefs().getString("search", "")] ?: ENGINES.values.first()) + Uri.encode(t)
         }
         load(url)
     }
 
     private fun load(url: String) {
+        endSheet()
+        address.dismissDropDown()
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
         address.clearFocus()
         tab.url = url
@@ -334,13 +466,17 @@ class BrowserActivity : Activity() {
     fun applyNetwork() = runOnUiThread {
         val ok = Engine.browserAllowed
         ServiceWorkerController.getInstance().serviceWorkerWebSettings.blockNetworkLoads = !ok
+        if (privatePossible && PRIVATE in ProfileStore.getInstance().allProfileNames) ProfileStore.getInstance().getProfile(PRIVATE)?.serviceWorkerController?.serviceWorkerWebSettings?.blockNetworkLoads = !ok
         if (!ok && !shut) {
             sleep()
+            endSheet()
+            seek.visibility = View.GONE
             shut = true
             endFull()
             holder.removeAllViews()
             tabs.forEach { it.web.destroy() }
             tabs.clear()
+            forgetPrivate()
             progress.visibility = View.GONE
             grab.visibility = View.GONE
             address.setText("")
@@ -358,7 +494,7 @@ class BrowserActivity : Activity() {
         val known = KNOWN.containsMatchIn(Uri.parse(tab.url).host ?: "")
         val n = synchronized(tab.found) { tab.found.size }
         grab.text = if (signin.isNotEmpty()) "I am signed in" else if (n > 0) "Download ($n)" else "Download"
-        grab.visibility = if (signin.isNotEmpty() || n > 0 || known) View.VISIBLE else View.GONE
+        grab.visibility = if (sheet == null && (signin.isNotEmpty() || n > 0 || known)) View.VISIBLE else View.GONE
     }
 
     private fun note(t: Tab, u: Uri, kind: String, ref: String) {
@@ -437,7 +573,7 @@ class BrowserActivity : Activity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             if (url.startsWith("http")) {
-                remember(view.title ?: "", url)
+                if (!t.secret) remember(view.title ?: "", url)
                 askPage(t)
                 view.postDelayed({ askPage(t) }, 2000)
             }
@@ -462,7 +598,7 @@ class BrowserActivity : Activity() {
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()  // no camera, no microphone
         override fun onCreateWindow(view: WebView, dialog: Boolean, gesture: Boolean, result: Message): Boolean {
             if (!gesture) return false  // a pop-up you did not ask for
-            val fresh = make()
+            val fresh = make(t.secret)
             tabs.add(fresh)
             (result.obj as WebView.WebViewTransport).webView = fresh.web
             result.sendToTarget()
@@ -512,21 +648,23 @@ class BrowserActivity : Activity() {
         val t = tab
         val list = synchronized(t.found) { t.found.values.toList() }.sortedBy { listOf("m3u8", "mpd").indexOf(it.kind).let { i -> if (i < 0) 9 else i } }
         val known = KNOWN.containsMatchIn(Uri.parse(t.url).host ?: "")
-        val name = { f: Found -> (Uri.parse(f.url).lastPathSegment ?: "video").take(50) + when (f.kind) { "m3u8", "mpd" -> "\nStream, best quality"; "video" -> "\nVideo or sound"; else -> "\n${f.kind.uppercase()} file" } }
+        val name = { f: Found -> (Uri.parse(f.url).lastPathSegment ?: "video").take(50) + when (f.kind) { "m3u8", "mpd" -> "\nVideo, all qualities"; "video" -> "\nVideo or sound"; else -> "\n${f.kind.uppercase()} file" } }
+        if (list.count { it.kind == "m3u8" || it.kind == "mpd" } == 1 && list.size == 1) return pick(t, list[0])
         val names = listOf("This page\nHaul looks for the video and its qualities") + list.map(name)
         if (known && list.isEmpty()) return choose(JSONObject().put("page", true).put("url", t.url))
         AlertDialog.Builder(this).setTitle("Download").setItems(names.toTypedArray()) { _, i ->
-            if (i == 0) choose(JSONObject().put("page", true).put("url", t.url)) else list[i - 1].let { f ->
-                choose(JSONObject().put("url", f.url).put("ref", if (f.ref.startsWith("http")) f.ref else t.url).put("title", t.web.title ?: "Video")
-                    .put("agent", t.web.settings.userAgentString).put("cookies", cookies(f.url)))
-            }
+            if (i == 0) choose(JSONObject().put("page", true).put("url", t.url)) else pick(t, list[i - 1])
         }.show()
     }
+
+    private fun pick(t: Tab, f: Found) = choose(JSONObject().put("url", f.url).put("ref", if (f.ref.startsWith("http")) f.ref else t.url).put("title", t.web.title ?: "Video")
+        .put("agent", t.web.settings.userAgentString).put("cookies", cookies(f.url)))
 
     /** The sign-in for exactly this address, so that a video for members can be loaded. */
     private fun cookies(url: String): JSONArray {
         val u = Uri.parse(url)
-        return JSONArray(Cookies.of(url).map { (k, v) ->
+        val mine = if (tab.secret) jar(tab).getCookie(url).orEmpty().split("; ").filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') } else Cookies.of(url)
+        return JSONArray(mine.map { (k, v) ->
             JSONObject().put("name", k).put("value", v).put("domain", u.host ?: "").put("path", "/").put("secure", u.scheme == "https")
         })
     }
@@ -539,11 +677,105 @@ class BrowserActivity : Activity() {
     }
 
     private fun choose(m: JSONObject) {
-        val site = Cookies.siteOf(m.getString("url"))
-        // Haul may use your sign-in for a site only after you picked something there.
-        if (m.optBoolean("page") && Cookies.of(m.getString("url")).keys.any { it in setOf("sessionid", "c_user", "auth_token", "reddit_session", "LOGIN_INFO", "_pinterest_sess", "dailymotion_auth") }) Cookies.use(site)
-        picked = m.toString()
-        back(false)
+        val url = m.getString("url")
+        if (m.optBoolean("page") && !url.startsWith("magnet:")) {
+            if (tab.secret) m.put("cookies", cookies(url))
+            // Haul may use your sign-in for a site only after you picked something there.
+            else if (Cookies.of(url).keys.any { it in setOf("sessionid", "c_user", "auth_token", "reddit_session", "LOGIN_INFO", "_pinterest_sess", "dailymotion_auth") }) Cookies.use(Cookies.siteOf(url))
+        }
+        openSheet(m)
+    }
+
+    /** The same choices as in Haul itself, with every version of the video, while the page stays open behind them. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openSheet(m: JSONObject) {
+        if (shut) return
+        endSheet()
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
+        val home = "http://127.0.0.1:${Engine.port}/"
+        val w = WebView(this).apply {
+            setBackgroundColor(getColor(R.color.ground))
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                textZoom = (100 * resources.configuration.fontScale).toInt().coerceAtMost(130)
+            }
+            addJavascriptInterface(SheetBridge(), "HaulAndroid")
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !request.url.toString().startsWith(home)
+                override fun onPageFinished(view: WebView, url: String) {
+                    // The page looks at Haul's settings first; then it takes the choice.
+                    view.evaluateJavascript("(function f(n) { window.haulReady ? haulGrab($m) : n && setTimeout(() => f(n - 1), 100) })(80)", null)
+                }
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean { endSheet(); return true }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean { result.confirm(); return true }
+            }
+        }
+        val head = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(6), dp(6), 0)
+            addView(TextView(this@BrowserActivity).apply { text = "Download"; textSize = 19f; typeface = Typeface.DEFAULT_BOLD; setTextColor(getColor(R.color.ink)) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(ImageButton(this@BrowserActivity).apply {
+                setImageResource(R.drawable.ic_close)
+                imageTintList = ColorStateList.valueOf(getColor(R.color.ink))
+                contentDescription = "Close the choices"
+                background = RippleDrawable(ColorStateList.valueOf(0x33888888), null, null)
+                setOnClickListener { endSheet() }
+            }, dp(48), dp(48))
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            background = GradientDrawable().apply { setColor(getColor(R.color.ground)); val r = dp(18).toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+            clipToOutline = true
+            elevation = dp(12).toFloat()
+            addView(head, MATCH_PARENT, WRAP_CONTENT)
+            addView(w, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        sheetWeb = w
+        sheet = FrameLayout(this).apply {
+            setBackgroundColor(0x8C08162A.toInt())
+            setOnClickListener { endSheet() }
+            addView(card, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { topMargin = dp(64) })
+        }
+        body.addView(sheet, MATCH_PARENT, MATCH_PARENT)
+        w.loadUrl("$home?phone&sheet#key=${Engine.key}")
+        paint()
+    }
+
+    private fun endSheet() {
+        val old = sheet ?: return
+        body.removeView(old)
+        sheet = null
+        (sheetWeb?.parent as? LinearLayout)?.removeView(sheetWeb)
+        sheetWeb?.destroy()
+        sheetWeb = null
+        paint()
+    }
+
+    private inner class SheetBridge {
+        @JavascriptInterface fun post(text: String) {
+            val m = JSONObject(text)
+            runOnUiThread {
+                if (sheet == null || Uri.parse(sheetWeb?.url ?: "").let { it.host != "127.0.0.1" || it.port != Engine.port }) return@runOnUiThread
+                when (m.getString("action")) {
+                    "sheet" -> {
+                        endSheet()
+                        if (m.optBoolean("added")) {
+                            say("Added to your downloads")
+                            try { DownloadService.start(this@BrowserActivity) } catch (e: IllegalStateException) { android.util.Log.w("Haul", "service", e) }
+                        }
+                    }
+                    "signin" -> { endSheet(); signin = m.getString("site"); open("https://www.$signin/"); paint() }
+                }
+            }
+        }
+        @JavascriptInterface fun clipboard() = ""
     }
 
     private fun back(signed: Boolean) {
@@ -552,6 +784,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun leave() {
+        if (sheet != null) return endSheet()
         if (signin.isEmpty() || shut) return leaveQuietly()
         CookieManager.getInstance().flush()
         Cookies.use(signin)
@@ -566,7 +799,7 @@ class BrowserActivity : Activity() {
         AlertDialog.Builder(this).setTitle(link.take(120)).setItems(arrayOf(if (picture) "Download picture" else "Download", "Open in new tab", "Copy link")) { _, i ->
             when (i) {
                 0 -> if (picture) file(tab, link, w.settings.userAgentString, null, null, -1) else choose(JSONObject().put("page", true).put("url", link))
-                1 -> open(link)
+                1 -> open(link, tab.secret)
                 2 -> copy(link)
             }
         }.show()
@@ -580,10 +813,13 @@ class BrowserActivity : Activity() {
         PopupMenu(this, at).apply {
             val add = { text: String, then: () -> Unit -> menu.add(text).setOnMenuItemClickListener { then(); true } }
             add("New tab") { open(null) }
+            add("New private tab") { openPrivate() }
             if (tab.web.canGoForward()) add("Forward") { tab.web.goForward() }
             if (tab.url.isNotEmpty()) {
                 add("Load again") { tab.web.reload() }
-                add("Add bookmark") { keep("bookmarks", tab.title, tab.url, 100); say("Bookmark added") }
+                if (pagesOf("bookmarks").any { it.second == tab.url }) add("Remove bookmark") { forgetPage("bookmarks", tab.url); say("Bookmark removed") }
+                else add("Add bookmark") { keep("bookmarks", tab.title, tab.url, 100); say("Bookmark added") }
+                add("Find in this page") { seek.visibility = View.VISIBLE; seek.getChildAt(0).requestFocus(); getSystemService(InputMethodManager::class.java).showSoftInput(seek.getChildAt(0), 0) }
                 add("Copy address") { copy(tab.url) }
             }
             add("Bookmarks") { listOfPages("bookmarks", "Bookmarks") }
@@ -593,6 +829,11 @@ class BrowserActivity : Activity() {
                 blockAds = !blockAds
                 Engine.prefs().edit().putBoolean("block_ads", blockAds).apply()
                 tab.web.reload()
+            }
+            add("Search with") {
+                val names = ENGINES.keys.toTypedArray()
+                AlertDialog.Builder(this@BrowserActivity).setTitle("Search with").setSingleChoiceItems(names, maxOf(0, names.indexOf(Engine.prefs().getString("search", "")))) { d, i ->
+                    Engine.prefs().edit().putString("search", names[i]).apply(); d.dismiss() }.show()
             }
             add("Clear browser data") { clear() }
             show()
@@ -609,6 +850,13 @@ class BrowserActivity : Activity() {
 
     private fun bookmarks() = try { JSONArray(Engine.prefs().getString("bookmarks", "[]")) } catch (_: Exception) { JSONArray() }
 
+    private fun pagesOf(where: String): List<Pair<String, String>> = try {
+        JSONArray(Engine.prefs().getString(where, "[]")).let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { it.getString("title") to it.getString("url") } }
+    } catch (_: Exception) { listOf() }
+
+    private fun forgetPage(where: String, url: String) =
+        Engine.prefs().edit().putString(where, JSONArray(pagesOf(where).filter { it.second != url }.map { JSONObject().put("title", it.first).put("url", it.second) }).toString()).apply()
+
     private fun remember(title: String, url: String) = keep("history", title, url, 200)
 
     private fun keep(where: String, title: String, url: String, most: Int) {
@@ -619,11 +867,15 @@ class BrowserActivity : Activity() {
     }
 
     private fun listOfPages(where: String, title: String) {
-        val a = try { JSONArray(Engine.prefs().getString(where, "[]")) } catch (_: Exception) { JSONArray() }
-        val all = (0 until a.length()).map { a.getJSONObject(it) }
+        val all = pagesOf(where)
         if (all.isEmpty()) return say(if (where == "history") "Nothing here yet." else "Add one with the menu while a page is open.")
-        AlertDialog.Builder(this).setTitle(title).setItems(all.map { it.getString("title") + "\n" + short(it.getString("url")) }.toTypedArray()) { _, i -> load(all[i].getString("url")) }
-            .setNeutralButton("Delete all") { _, _ -> Engine.prefs().edit().remove(where).apply() }.setNegativeButton("Close", null).show()
+        AlertDialog.Builder(this).setTitle(title).setItems(all.map { it.first + "\n" + short(it.second) }.toTypedArray()) { _, i -> load(all[i].second) }
+            .setNeutralButton("Delete") { _, _ ->
+                val gone = BooleanArray(all.size)
+                AlertDialog.Builder(this).setTitle("Delete which ones?").setMultiChoiceItems(all.map { it.first }.toTypedArray(), gone) { _, i, on -> gone[i] = on }
+                    .setPositiveButton("Delete") { _, _ -> all.forEachIndexed { i, p -> if (gone[i]) forgetPage(where, p.second) } }
+                    .setNeutralButton("Delete all") { _, _ -> Engine.prefs().edit().remove(where).apply() }.setNegativeButton("Cancel", null).show()
+            }.setNegativeButton("Close", null).show()
     }
 
     private fun clear() {
@@ -647,6 +899,8 @@ class BrowserActivity : Activity() {
         when {
             shut -> leaveQuietly()
             full != null -> endFull()
+            sheet != null -> endSheet()
+            seek.visibility == View.VISIBLE -> endSeek()
             tab.web.canGoBack() -> tab.web.goBack()
             tabs.size > 1 -> close(tab)
             else -> leaveQuietly()
@@ -671,7 +925,10 @@ class BrowserActivity : Activity() {
         Engine.watchers.remove(watcher)
         if (current === this) current = null
         endFull()
+        endSheet()
         tabs.forEach { holder.removeView(it.web); it.web.destroy() }
+        tabs.clear()
+        forgetPrivate()
         super.onDestroy()
     }
 }

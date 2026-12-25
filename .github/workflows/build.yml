@@ -4,9 +4,9 @@
 name: Build
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     tags: ['v*']
-    paths-ignore: ['**.md', 'tests/test_extension.py']
+    paths-ignore: ['**.md', 'tests/test_extension.py', 'tests/android_phone.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,6 +33,8 @@ jobs:
         run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_archive.py && python3 tests/test_update.py build/arm64/Haul.app/Contents/Resources/python/bin/python3
       - name: Attack it
         run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_vault.py && python3 tests/test_security.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py
+      - name: The way out of the browser
+        run: python3 tests/test_browser.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --gate
       - name: Open the app like a user would
         run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
       - name: Does macOS accept the Safari extension?
@@ -87,8 +89,18 @@ jobs:
         shell: pwsh
         env: {PYTHONUTF8: '1'}
         run: '$py = "$env:HAUL_DIR\python\python.exe"; & $py -B tests\test_archive.py; if ($LASTEXITCODE) { exit 1 }; & $py -B tests\test_vault.py; if ($LASTEXITCODE) { exit 1 }; python tests\test_security.py $py "$env:HAUL_DIR\app\app.py"'
+      - name: Haul's browser
+        shell: pwsh
+        env: {PYTHONUTF8: '1'}
+        run: |
+          python tests\test_browser.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --gate; if ($LASTEXITCODE) { exit 1 }
+          pip install -q playwright pillow
+          python tests\win_browser.py $env:HAUL_DIR shots
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*.exe, compression-level: 0}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: windows-picture, path: shots, if-no-files-found: ignore}
   android:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest

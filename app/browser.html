@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Haul Browser</title>
+<style>
+@font-face{font-family:Bricolage;src:url(/font/bricolage.woff2);font-weight:200 800}
+@font-face{font-family:Instrument;src:url(/font/instrument.woff2);font-weight:400 700}
+@font-face{font-family:Instrument;src:url(/font/instrument-ext.woff2);font-weight:400 700;unicode-range:U+100-2BA,U+1E00-1E9F,U+1EF2-1EFF,U+20A0-20AB}
+:root{color-scheme:light;--ground:#e6edf5;--deck:#fff;--sunk:#d5e0ec;--ink:#0f2a4d;--soft:#4a617f;--line:#bccbdc;--hull:#1c5fb0;--on:#fff;--buoy:#c92a57;--done:#0d7565;--bar:#123a6b;--bar2:#0c2b52;--field:#24528c}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--ground:#0d1f38;--deck:#15304f;--sunk:#0a1829;--ink:#e8f0fa;--soft:#a3b8d2;--line:#2c4a6e;--hull:#7db4f5;--on:#0b1c33;--buoy:#ff8ba7;--done:#5fd1bb;--bar:#15304f;--bar2:#0a1829;--field:#0d1f38}}
+:root[data-theme=dark]{color-scheme:dark;--ground:#0d1f38;--deck:#15304f;--sunk:#0a1829;--ink:#e8f0fa;--soft:#a3b8d2;--line:#2c4a6e;--hull:#7db4f5;--on:#0b1c33;--buoy:#ff8ba7;--done:#5fd1bb;--bar:#15304f;--bar2:#0a1829;--field:#0d1f38}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100vh;overflow:hidden;background:var(--ground);color:var(--ink);font:400 15px/1.45 Instrument,system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:2px solid #ff8ba7;outline-offset:1px}
+svg.i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
+#strip{display:flex;align-items:flex-end;height:38px;background:var(--bar2);padding:0 6px;gap:2px}
+#tabs{display:flex;gap:2px;min-width:0;height:32px}
+.tab{display:flex;align-items:center;gap:6px;min-width:64px;width:210px;flex:0 1 210px;height:32px;padding:0 4px 0 12px;border:0;border-radius:8px 8px 0 0;background:none;color:#c3d3ea;font-size:14px}
+.tab span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+.tab:hover{background:rgb(255 255 255/.09)}.tab[aria-selected=true]{background:var(--bar);color:#fff}
+.tab.priv span{font-style:italic}.tab .load{width:8px;height:8px;border-radius:50%;background:#ff6f91;flex:none;animation:beat 1s ease-in-out infinite alternate}@keyframes beat{to{opacity:.3}}
+.x{width:24px;height:24px;display:grid;place-items:center;border:0;border-radius:6px;background:none;color:inherit;flex:none}.x svg.i{width:14px;height:14px}.x:hover{background:rgb(255 255 255/.2)}
+#strip>.x{width:30px;height:28px;color:#c3d3ea;margin-bottom:3px}#strip>.x svg.i{width:17px;height:17px}
+#bar{display:flex;align-items:center;gap:3px;height:50px;background:var(--bar);color:#fff;padding:0 8px}
+#bar>button{width:38px;height:38px;display:grid;place-items:center;border:0;background:none;border-radius:8px;color:inherit;flex:none}
+#bar>button:hover:not(:disabled){background:rgb(255 255 255/.14)}#bar>button:disabled{opacity:.35;cursor:default}#bar>button[aria-pressed=true]{background:rgb(255 255 255/.2)}
+#where{position:relative;flex:1;min-width:120px;margin:0 6px}
+#address{width:100%;height:36px;border:1px solid transparent;border-radius:9px;background:var(--field);color:#fff;padding:0 42px 0 14px;outline:0;user-select:text;-webkit-user-select:text}
+#address::placeholder{color:#b9cbe4}#address:focus{background:var(--deck);color:var(--ink);border-color:#ff6f91}#address:focus::placeholder{color:var(--soft)}
+#star{position:absolute;right:3px;top:3px;width:32px;height:30px;display:grid;place-items:center;border:0;background:none;border-radius:6px;color:#c3d3ea}#star[aria-pressed=true] svg{fill:currentColor;color:#ff8ba7}#address:focus~#star{color:var(--soft)}
+#bar #get{display:flex;align-items:center;gap:7px;width:auto;padding:0 14px 0 11px;background:#ff6f91;color:#30081a;font-weight:700;margin-right:3px}#bar #get:hover:not(:disabled){background:#ff8ba7}#bar #get:disabled{background:rgb(255 255 255/.12);color:#fff}
+#get b{background:#30081a;color:#fff;border-radius:9px;min-width:20px;padding:0 6px;font-size:13px;line-height:19px;text-align:center}
+#strip2{display:flex;align-items:center;gap:8px;padding:7px 14px;background:var(--deck);border-bottom:1px solid var(--line)}#strip2 p{margin:0;flex:1}
+#strip2 input{width:260px;height:32px;border:1px solid var(--line);border-radius:6px;background:var(--ground);padding:0 10px;user-select:text;-webkit-user-select:text}
+.b{border:1px solid var(--line);background:var(--deck);border-radius:6px;padding:6px 12px;font-weight:550}.b:hover{border-color:var(--hull)}.b.main{background:var(--hull);border-color:var(--hull);color:var(--on);font-weight:650}
+#hints{background:var(--deck);border-bottom:1px solid var(--line);padding:5px 8px}
+#hints button{display:flex;gap:10px;width:100%;height:36px;align-items:center;border:0;background:none;border-radius:6px;padding:0 12px;text-align:left}#hints button.on,#hints button:hover{background:var(--sunk)}
+#hints span,#hints small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#hints span{flex:0 1 auto;font-weight:550}#hints small{flex:1;color:var(--soft);font-size:14px}
+#body{position:relative;display:flex;height:calc(100vh - 88px)}
+#page{flex:1;min-width:0;overflow:auto;padding:0 40px 40px}
+#page .in{max-width:760px;margin:0 auto;padding-top:9vh}
+#page h1{font:750 34px/1.1 Bricolage,sans-serif;letter-spacing:-.03em;margin:0 0 8px}#page p{margin:0 0 26px;color:var(--soft);max-width:58ch}
+#tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px}
+#tiles button{border:0;background:var(--deck);border-radius:10px;padding:16px;text-align:left;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#tiles button:hover{box-shadow:inset 0 0 0 2px var(--hull)}
+#tiles small{display:block;color:var(--soft);font-weight:400;font-size:13.5px;overflow:hidden;text-overflow:ellipsis}
+#side{width:390px;flex:none;border-left:1px solid var(--line);background:var(--ground);display:flex;flex-direction:column;min-height:0}
+#side header{display:flex;align-items:center;gap:6px;padding:12px 10px 8px 18px}#side h2{font:700 20px/1.2 Bricolage,sans-serif;margin:0;flex:1}#side header .x{color:var(--soft);width:32px;height:32px}#side header .x:hover{background:var(--sunk)}
+#in{flex:1;overflow:auto;min-height:0;padding:0 10px 14px}#in.flat{padding:0;overflow:hidden}
+iframe{border:0;width:100%;height:100%;display:block;background:var(--ground)}
+.row{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;border-radius:7px;padding:9px;text-align:left}.row:hover{background:var(--sunk)}
+.row>span{flex:1;min-width:0}.row b,.row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row b{font-weight:550}.row small{color:var(--soft);font-size:13.5px}
+.row .x{color:var(--soft)}.row .x:hover{background:var(--line)}.row.big{background:var(--deck);margin-bottom:6px;padding:12px}.row.big:hover{box-shadow:inset 0 0 0 2px var(--hull)}
+.row kbd{font:inherit;font-size:13px;color:var(--soft)}
+#in hr{border:0;border-top:1px solid var(--line);margin:8px}#in p{margin:6px 9px;color:var(--soft)}
+#in label.set{display:flex;align-items:center;gap:10px;padding:9px}#in label.set span{flex:1}#in input[type=checkbox]{width:18px;height:18px;accent-color:var(--hull);margin:0}#in select{border:1px solid var(--line);background:var(--deck);border-radius:6px;padding:5px 7px}
+#in input.seek{width:calc(100% - 18px);margin:0 9px 8px;height:36px;border:1px solid var(--line);border-radius:7px;background:var(--deck);padding:0 11px;user-select:text;-webkit-user-select:text}
+.job{background:var(--deck);border-radius:9px;padding:11px 12px;margin-bottom:7px}.job b{display:block;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.job small{color:var(--soft);font-size:13.5px;overflow-wrap:anywhere}.job.done small{color:var(--done)}.job.error small{color:var(--buoy)}
+.job .hold{height:7px;background:var(--sunk);border-radius:4px;overflow:hidden;margin:7px 0 4px}.job .hold i{display:block;height:100%;background:var(--hull)}.job .do{display:flex;gap:6px;margin-top:8px}.job .b{padding:4px 10px;font-size:14px}
+#toast{position:fixed;left:18px;bottom:18px;background:var(--ink);color:var(--ground);padding:10px 16px;border-radius:7px;font-weight:550;z-index:9;max-width:420px}
+@media(prefers-reduced-motion:reduce){.tab .load{animation:none}}
+</style>
+</head>
+<body>
+<div id="top">
+  <div id="strip"><div id="tabs" role="tablist"></div><button class="x" id="plus" aria-label="New tab" title="New tab"></button></div>
+  <div id="bar">
+    <button id="back" aria-label="Back" title="Back"></button><button id="forward" aria-label="Forward" title="Forward"></button><button id="reload" aria-label="Load again" title="Load again"></button>
+    <div id="where"><input id="address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter an address" aria-label="Address"><button id="star" aria-label="Bookmark this page" title="Bookmark this page"></button></div>
+    <button id="get" disabled></button><button id="loads" aria-label="Your downloads" title="Your downloads"></button><button id="more" aria-label="Menu" title="Menu"></button>
+  </div>
+  <div id="strip2" hidden></div>
+  <div id="hints" hidden></div>
+</div>
+<div id="body"><main id="page"></main><aside id="side" hidden><header><button class="x" id="sideback" aria-label="Back to the list" hidden></button><h2 id="sidetitle"></h2><button class="x" id="sideclose" aria-label="Close"></button></header><div id="in"></div></aside></div>
+<div id="toast" role="status" hidden></div>
+<script nonce="__NONCE__">
+/*SITES*/
+</script>
+<script nonce="__NONCE__">
+'use strict'
+const $ = id => document.getElementById(id)
+const Sites = globalThis.HaulSites
+let TOKEN = '', S = null
+const native = m => { const w = window.webkit?.messageHandlers?.chrome || window.chrome?.webview || window.haulTest; w?.postMessage(m) }
+const PATHS = { plus: 'M12 5v14M5 12h14', x: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7', forward: 'M9 5l7 7-7 7', reload: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6', stop: 'M6 6l12 12M18 6L6 18', star: 'M12 4l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z', get: 'M12 4v11M7 10l5 5 5-5M5 20h14', loads: 'M4 6h16M4 12h16M4 18h10', more: 'M12 5v.01M12 12v.01M12 19v.01' }
+function icon(n) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); if (n === 'more') s.setAttribute('stroke-width', '3.2'); p.setAttribute('d', PATHS[n]); s.append(p); return s }
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) { if (v == null) continue; if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else if (k in n) n[k] = v; else n.setAttribute(k, v) }
+  n.append(...kids.flat().filter(k => k != null && k !== false)); return n
+}
+async function api(path, body) {
+  const r = await fetch('/api/' + path, body === undefined ? { headers: { 'X-Token': TOKEN } } : { method: 'POST', headers: { 'X-Token': TOKEN }, body: JSON.stringify(body) })
+  const j = await r.json(); if (!r.ok) throw new Error(j.error); return j
+}
+let toastTimer
+function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 4500); if (!$('toast').hidden && cur?.url && !side) note(t) }
+/* A web page covers the lower part of this window, so short messages also go into the bar above it. */
+let noteTimer
+function note(t) { if (strip) return; stripShow([el('p', {}, t)]); clearTimeout(noteTimer); noteTimer = setTimeout(() => { if (strip === 'note') stripHide() }, 4000); strip = 'note' }
+const act = f => async (...a) => { try { await f(...a) } catch (e) { toast(e.message) } }
+const size = b => { if (!b) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++ } return (i < 2 || b >= 100 ? Math.round(b) : b.toFixed(1)) + ' ' + u[i] }
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, '') } catch { return '' } }
+const siteOf = u => { try { const n = new URL(u).hostname, h = n.split('.'); return /^[\d.]+$/.test(n) ? n : h.slice(/^(co|com|org|net|gov|ac)$/.test(h.at(-2)) && h.at(-1).length === 2 ? -3 : -2).join('.') } catch { return '' } }
+const MAC = /Mac/.test(navigator.platform), CMD = MAC ? '⌘' : 'Ctrl+'
+const ENGINES = { duck: ['DuckDuckGo', 'https://duckduckgo.com/?q='], startpage: ['Startpage', 'https://www.startpage.com/do/search?q='], brave: ['Brave Search', 'https://search.brave.com/search?q='], google: ['Google', 'https://www.google.com/search?q='] }
+const QUICK = [['YouTube', 'https://www.youtube.com/'], ['Instagram', 'https://www.instagram.com/'], ['TikTok', 'https://www.tiktok.com/'], ['Facebook', 'https://www.facebook.com/'], ['X', 'https://x.com/'], ['Vimeo', 'https://vimeo.com/'], ['Reddit', 'https://www.reddit.com/'], ['Twitch', 'https://www.twitch.tv/']]
+
+/* what is kept: bookmarks, history and open tabs, encrypted by Haul */
+let marks = [], history_ = [], prefs = { ads: true, search: 'duck', restore: true }, saver
+function keep(now) {
+  clearTimeout(saver)
+  saver = setTimeout(() => api('shelf', { marks, history: S?.settings.forget ? [] : history_, tabs: S?.settings.forget || !prefs.restore ? [] : tabs.filter(t => !t.priv && t.url).map(t => ({ url: t.url, title: t.title })), prefs }).catch(() => {}), now ? 0 : 1200)
+}
+
+/* tabs */
+const tabs = [], gone = []
+let cur = null, count = 0
+function add({ url = '', title = '', priv = false, asleep = false, front = true, id } = {}) {
+  if (tabs.length >= 60) return toast('There are 60 tabs open. Close some first.')
+  const t = { id: id || 't' + ++count, url, title, priv, asleep, loading: false, back: false, forward: false, found: [], zoom: 1, live: !!id }
+  const at = tabs.indexOf(cur); tabs.splice(front && at >= 0 ? at + 1 : tabs.length, 0, t)
+  if (url && !asleep && !id) go(t, url)
+  if (front || !cur && !asleep) show(t); else paint()
+  return t
+}
+function go(t, url) {
+  if (S && !S.allowed) return
+  if (!t.live) { t.live = true; native({ do: 'open', tab: t.id, priv: t.priv }) }
+  Object.assign(t, { url, title: t.title && hostOf(t.url) === hostOf(url) ? t.title : hostOf(url), loading: true, asleep: false, failed: '' })
+  native({ do: 'go', tab: t.id, url })
+  if (t === cur) show(t)
+}
+function show(t) {
+  cur = t
+  if (t.asleep) return go(t, t.url)
+  if (side === 'get') sideHide()
+  if (strip === 'find') stripHide()
+  $('address').value = t.url; hints([])
+  paint(); place()
+  if (!t.url) $('address').focus()
+}
+function close(t = cur) {
+  const i = tabs.indexOf(t); if (i < 0) return
+  tabs.splice(i, 1); if (t.live) native({ do: 'close', tab: t.id })
+  if (t.url && !t.priv) { gone.push(t.url); if (gone.length > 20) gone.shift() }
+  if (!tabs.length) { cur = null; add() } else if (t === cur) show(tabs[Math.max(0, i - 1)]); else paint()
+  keep()
+}
+/** The web page lies on top of this window. Tell the program where. */
+let placed = ''
+function place() {
+  const open = cur && cur.url && !cur.failed && S?.allowed !== false
+  const box = $('body').getBoundingClientRect()
+  const m = { do: 'place', tab: open ? cur.id : '', top: Math.round($('top').getBoundingClientRect().height), right: side ? 390 : 0 }
+  $('body').style.height = `calc(100vh - ${m.top}px)`
+  const key = JSON.stringify(m); if (key !== placed) { placed = key; native(m) }
+}
+new ResizeObserver(() => place()).observe($('top'))
+
+function paint() {
+  $('tabs').replaceChildren(...tabs.map(t => el('div', { class: 'tab' + (t.priv ? ' priv' : ''), role: 'tab', tabindex: 0, 'aria-selected': String(t === cur), title: t.title || 'New tab', onmousedown: e => { if (e.button === 1) { e.preventDefault(); close(t) } else if (e.button === 0 && !e.target.closest('.x')) show(t) }, onkeydown: e => { if (e.key === 'Enter') show(t) } },
+    t.loading ? el('i', { class: 'load' }) : null, el('span', {}, t.title || (t.priv ? 'Private tab' : 'New tab')), el('button', { class: 'x', 'aria-label': 'Close tab', onclick: e => { e.stopPropagation(); close(t) } }, icon('x')))))
+  $('back').disabled = !cur?.back; $('forward').disabled = !cur?.forward; $('reload').disabled = !cur?.url
+  $('reload').replaceChildren(icon(cur?.loading ? 'stop' : 'reload')); $('reload').title = $('reload').ariaLabel = cur?.loading ? 'Stop' : 'Load again'
+  const marked = cur?.url && marks.some(m => m.url === cur.url)
+  $('star').hidden = !cur?.url; $('star').setAttribute('aria-pressed', String(!!marked))
+  if (document.activeElement !== $('address')) $('address').value = cur?.url || ''
+  const n = cur ? list(cur).length : 0
+  $('get').disabled = !cur?.url; $('get').replaceChildren(icon('get'), 'Download', ...(n ? [el('b', {}, String(n))] : []))
+  $('loads').setAttribute('aria-pressed', String(side === 'loads')); $('more').setAttribute('aria-pressed', String(side === 'more'))
+  document.title = (cur?.title || 'New tab') + ' - Haul'; native({ do: 'title', text: document.title })
+  drawPage()
+}
+let pageKey = ''
+function drawPage() {
+  const blocked = S && !S.allowed, key = [blocked, cur?.failed, cur?.priv, !cur?.url, JSON.stringify(marks.slice(0, 12)), S?.settings.tor].join()
+  if (key === pageKey) return
+  pageKey = key; placed = ''; place()
+  const box = (...k) => $('page').replaceChildren(el('div', { class: 'in' }, k))
+  if (blocked) return box(el('h1', {}, S.settings.tor ? 'Tor Browser is not open' : 'Your VPN is off'), el('p', {}, 'You told Haul to use nothing else, so this browser is cut off from the internet. Your pages come back as soon as the connection is there again.'))
+  if (cur?.failed) return box(el('h1', {}, 'This page did not open'), el('p', {}, cur.failed), el('button', { class: 'b main', onclick: () => go(cur, cur.url) }, 'Try again'))
+  const tile = (n, u) => el('button', { onclick: () => go(cur, u), title: u }, n, el('small', {}, hostOf(u)))
+  box(el('h1', {}, cur?.priv ? 'Private tab' : 'Where to?'),
+    el('p', {}, cur?.priv ? 'Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it.' : 'Open a page and play the video. The Download button counts what Haul finds, and then you choose the version you want.'),
+    el('div', { id: 'tiles' }, marks.slice(0, 12).map(m => tile(m.title || hostOf(m.url), m.url)), QUICK.filter(([, u]) => !marks.some(m => m.url === u)).map(([n, u]) => tile(n, u))))
+}
+
+/* address */
+function target(text) {
+  const t = text.trim(); if (!t) return ''
+  if (/^https?:\/\//i.test(t)) return t
+  if (/^magnet:/i.test(t)) return t
+  if (!/\s/.test(t) && /^(localhost|\[[\da-f:]+\]|[^\s/?#:]+\.[^\s/?#:.]{2,}|\d{1,3}(\.\d{1,3}){3})(:\d+)?([/?#].*)?$/i.test(t)) return (/^(localhost|\d|\[)/.test(t) ? 'http://' : 'https://') + t
+  return ENGINES[prefs.search in ENGINES ? prefs.search : 'duck'][1] + encodeURIComponent(t)
+}
+let hinted = [], chosen = -1
+function hints(list) {
+  hinted = list; chosen = -1; $('hints').hidden = !list.length
+  $('hints').replaceChildren(...list.map(h => el('button', { onmousedown: e => { e.preventDefault(); leave(); go(cur, h.url) } }, el('span', {}, h.title || hostOf(h.url)), el('small', {}, h.url.replace(/^https?:\/\/(www\.)?/, '')))))
+}
+const leave = () => { hints([]); $('address').blur() }
+$('address').onfocus = () => $('address').select()
+$('address').onblur = () => { hints([]); if (cur) $('address').value = cur.url }
+$('address').oninput = () => {
+  const q = $('address').value.trim().toLowerCase().split(/\s+/).filter(Boolean), seen = new Set()
+  hints(!q.length ? [] : [...marks, ...history_].filter(x => { const t = (x.title + ' ' + x.url).toLowerCase(); if (seen.has(x.url) || !q.every(w => t.includes(w))) return false; seen.add(x.url); return true }).slice(0, 7))
+}
+$('address').onkeydown = e => {
+  if (e.key === 'Escape') { $('address').value = cur.url; leave() }
+  else if (['ArrowDown', 'ArrowUp'].includes(e.key) && hinted.length) {
+    e.preventDefault(); chosen = (chosen + (e.key === 'ArrowDown' ? 1 : -1) + hinted.length + 1) % (hinted.length + 1); if (chosen === hinted.length) chosen = -1
+    ;[...$('hints').children].forEach((b, i) => b.classList.toggle('on', i === chosen)); if (chosen >= 0) $('address').value = hinted[chosen].url
+  } else if (e.key === 'Enter') {
+    const url = target($('address').value); if (!url) return
+    leave(); if (/^magnet:/i.test(url)) return grab({ page: true, url }); go(cur, url)
+  }
+}
+
+/* the strip under the bar: search in the page, signing in, messages */
+let strip = ''
+function stripShow(kids) { $('strip2').hidden = false; $('strip2').replaceChildren(...kids) }
+function stripHide() { if (strip === 'find' && cur?.live) native({ do: 'find', tab: cur.id, text: '' }); strip = ''; $('strip2').hidden = true }
+function find() {
+  if (!cur?.url) return
+  const box = el('input', { type: 'text', placeholder: 'Find in this page', 'aria-label': 'Find in this page', oninput: () => look(false), onkeydown: e => { if (e.key === 'Enter') look(e.shiftKey, true); if (e.key === 'Escape') stripHide() } })
+  const look = (back, next) => native({ do: 'find', tab: cur.id, text: box.value, back: !!back, next: !!next })
+  stripShow([box, el('button', { class: 'b', onclick: () => look(true, true) }, 'Previous'), el('button', { class: 'b', onclick: () => look(false, true) }, 'Next'), el('p', {}), el('button', { class: 'b', onclick: stripHide }, 'Close')]); strip = 'find'; box.focus()
+}
+window.haulSignIn = signIn
+function signIn(site) {
+  sideHide(); const t = add({ url: `https://www.${site}/` }); if (!t) return
+  stripShow([el('p', {}, `Sign in to ${site} here, then click Done. Haul never sees your password, only the sign-in the site hands out.`),
+    el('button', { class: 'b main', onclick: act(async () => {
+      const list = await cookies(`https://www.${site}/`, t)
+      await api('signin', { site, cookies: list }); stripHide(); toast(`Downloads from ${site} now use your sign-in.`)
+    }) }, 'Done'), el('button', { class: 'b', onclick: stripHide }, 'Cancel')]); strip = 'sign'
+}
+
+/* downloading */
+const asked = new Map()
+function cookies(url, t = cur) {
+  return new Promise(f => { const id = 'c' + ++count; asked.set(id, f); native({ do: 'cookies', id, tab: t.id, url, site: siteOf(url) }); setTimeout(() => { asked.delete(id); f([]) }, 3000) })
+}
+const NAME = /\.(m3u8|mpd|mp4|webm|m4v|mov|mkv|mp3|m4a|flac|ogg)$/i
+const PIECE = /(^|[/_.-])(seg|segment|chunk|frag|init)[\w-]*\.(mp4|m4a|webm)$|\.(ts|m4s|cmf[va]|aac|vtt)$/i
+function noteFound(t, m) {
+  let u; try { u = new URL(m.url) } catch { return }
+  if (!/^https?:$/.test(u.protocol) || m.url.length > 6000 || Sites.known(t.url) || PIECE.test(u.pathname)) return
+  const ext = NAME.exec(u.pathname)?.[1]?.toLowerCase(), type = m.type || ''
+  if (type && (/^(text\/html|image\/)/i.test(type) || !ext && !/mpegurl|dash\+xml|^(video|audio)\/(?!mp2t|iso\.segment)/i.test(type))) return
+  const kind = /mpegurl/i.test(type) || ext === 'm3u8' || m.kind === 'm3u8' ? 'm3u8' : /dash/i.test(type) || ext === 'mpd' || m.kind === 'mpd' ? 'mpd' : 'file'
+  if (kind === 'file' && m.size && m.size < 150000) return
+  const old = t.found.find(x => x.key === u.origin + u.pathname)
+  if (old) { old.url = m.url; old.size = Math.max(old.size, m.size || 0); return }
+  if (t.found.length >= 60) t.found.shift()
+  t.found.push({ key: u.origin + u.pathname, url: m.url, kind, sound: /^audio/i.test(type) || /^(mp3|m4a|flac|ogg)$/.test(ext || ''), size: m.size || 0, ref: /^https?:/.test(m.ref || '') ? m.ref : t.url, at: Date.now() })
+}
+const RANK = { m3u8: 0, mpd: 1, file: 2 }
+const list = t => Sites.known(t.url) ? [] : [...t.found].sort((a, b) => a.sound - b.sound || RANK[a.kind] - RANK[b.kind] || b.size - a.size || a.at - b.at)
+function get() {
+  if (!cur?.url) return
+  if (side === 'get') return sideHide()
+  const all = list(cur)
+  if (Sites.single(cur.url) || !all.length) return grab({ page: true, url: cur.url, title: cur.title })
+  if (all.length === 1) return grab(all[0])
+  choose()
+}
+function choose() {
+  const all = list(cur)
+  sideShow('get', 'Which one?', [
+    ...all.map((f, i) => el('button', { class: 'row big', onclick: () => grab(f, true) }, el('span', {}, el('b', {}, f.kind !== 'file' ? 'Video' + (all.filter(x => x.kind !== 'file').length > 1 ? ` ${i + 1}` : '') + ', all qualities' : f.sound ? 'Sound' : 'Video file'), el('small', {}, [size(f.size), new URL(f.url).pathname.split('/').pop(), hostOf(f.url)].filter(Boolean).join(', '))))),
+    el('button', { class: 'row big', onclick: () => grab({ page: true, url: cur.url, title: cur.title }, true) }, el('span', {}, el('b', {}, 'The whole page'), el('small', {}, 'Haul looks for videos and pictures itself')))])
+}
+let frame = null
+const grab = act(async (f, back) => {
+  const t = cur, pick = f.page ? { page: true, url: f.url, title: f.title } : f.file ? { ...f } : { url: f.url, ref: f.ref, title: t.title || 'Video', agent: navigator.userAgent }
+  if (f.file && !f.agent) pick.agent = navigator.userAgent
+  const mine = el('iframe', { src: '/?sheet', title: 'Choose a version' })
+  sideShow('get', 'Download', [mine], !!back); $('in').className = 'flat'
+  frame = mine; pick.cookies = /^http/i.test(f.url) ? await cookies(f.url, t) : []
+  for (let i = 0; i < 100 && mine === frame; i++) { if (mine.contentWindow?.haulReady) return mine.contentWindow.haulGrab(pick); await new Promise(r => setTimeout(r, 100)) }
+})
+window.haulSheet = added => { frame = null; if (added) loads(); else sideHide() }
+
+/* the side: versions, downloads, bookmarks, history, menu */
+let side = ''
+function sideShow(name, title, kids, back) { frame = null; side = name; $('side').hidden = false; $('sidetitle').textContent = title; $('sideback').hidden = !back; $('in').className = ''; $('in').replaceChildren(...kids.filter(Boolean)); place(); paint() }
+function sideHide() { side = ''; frame = null; $('side').hidden = true; $('in').replaceChildren(); place(); paint() }
+$('sideclose').onclick = sideHide; $('sideback').onclick = () => side === 'get' ? choose() : menu()
+function loads() { jobKey = ''; sideShow('loads', 'Downloads', []); drawJobs() }
+let jobKey = ''
+function drawJobs() {
+  if (side !== 'loads' || !S) return
+  const jobs = S.jobs.slice(0, 15), key = JSON.stringify(jobs.map(j => [j.id, j.status, j.title, j.done, j.speed, j.stage]))
+  if (key === jobKey) return; jobKey = key
+  const doing = (j, action) => act(async () => { await api('job', { id: j.id, action }); await poll() })
+  const text = j => j.status === 'done' ? `Saved, ${size(j.total)}` : j.status === 'running' ? [j.total ? Math.floor(j.done / j.total * 100) + '%' : 'Getting ready', size(j.done), j.speed ? size(j.speed) + '/s' : ''].filter(Boolean).join(', ') : j.status === 'processing' ? j.stage : j.status === 'queued' ? S.allowed ? 'Waiting for its turn' : 'Waiting for your VPN' : j.status === 'paused' ? 'Paused' : j.error?.message || 'Failed'
+  $('in').replaceChildren(...jobs.length ? jobs.map(j => el('div', { class: 'job ' + (j.status === 'waiting' ? 'error' : j.status) }, el('b', { title: j.title }, j.title), j.total && ['running', 'paused'].includes(j.status) ? el('div', { class: 'hold' }, el('i', { style: `width:${Math.min(100, j.done / j.total * 100)}%` })) : null, el('small', {}, text(j)),
+    el('div', { class: 'do' }, j.status === 'done' ? [el('button', { class: 'b', onclick: doing(j, 'open') }, 'Open'), el('button', { class: 'b', onclick: doing(j, 'reveal') }, 'Show in folder')] : [['running', 'processing', 'queued', 'waiting'].includes(j.status) ? el('button', { class: 'b', onclick: doing(j, 'pause') }, 'Pause') : el('button', { class: 'b', onclick: doing(j, 'resume') }, j.status === 'error' ? 'Try again' : 'Continue'), el('button', { class: 'b', onclick: doing(j, 'remove') }, 'Cancel')]))) : [el('p', {}, 'Nothing downloaded yet.')])
+}
+function pages(kind, title, q = '') {
+  const all = kind === 'marks' ? marks : history_, day = t => new Date(t * 1000).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
+  const shown = all.filter(x => (x.title + x.url).toLowerCase().includes(q.toLowerCase())).slice(0, 300); let last = ''
+  const rows = shown.flatMap(x => { const d = kind === 'history' && day(x.at), head = d && d !== last ? [el('p', {}, last = d)] : []; return [...head, el('div', { class: 'row', onclick: e => { if (!e.target.closest('.x')) e.ctrlKey || e.metaKey ? add({ url: x.url, front: false }) : go(cur, x.url) } }, el('span', {}, el('b', {}, x.title || hostOf(x.url)), el('small', {}, x.url.replace(/^https?:\/\//, ''))), el('button', { class: 'x', 'aria-label': 'Delete', onclick: () => { all.splice(all.indexOf(x), 1); keep(); pageKey = ''; pages(kind, title, q); paint() } }, icon('x')))] })
+  const seek = el('input', { class: 'seek', type: 'text', placeholder: 'Search', value: q, oninput: e => { pages(kind, title, e.target.value); const n = document.querySelector('.seek'); n.focus(); n.setSelectionRange(99, 99) } })
+  sideShow(kind, title, [seek, ...(rows.length ? rows : [el('p', {}, kind === 'marks' ? 'Click the star in the address field to keep a page here.' : 'Nothing here.')]), kind === 'history' && all.length ? el('button', { class: 'b', style: 'margin:10px 9px', onclick: () => { history_ = []; keep(true); pages(kind, title) } }, 'Delete the history') : ''], true)
+}
+function menu() {
+  const item = (t, k, f, off) => off ? null : el('button', { class: 'row', onclick: f }, el('span', {}, t), el('kbd', {}, k))
+  const tick = (t, on, f) => el('label', { class: 'set' }, el('span', {}, t), el('input', { type: 'checkbox', checked: on, onchange: e => { f(e.target.checked); keep() } }))
+  const none = !cur?.url
+  sideShow('more', 'Menu', [
+    item('New tab', CMD + 'T', () => { sideHide(); add() }), item('New private tab', CMD + (MAC ? '⇧N' : 'Shift+N'), () => { sideHide(); add({ priv: true }) }), item('Open the last closed tab', CMD + (MAC ? '⇧T' : 'Shift+T'), reopen, !gone.length), el('hr'),
+    item('Bookmarks', '', () => pages('marks', 'Bookmarks')), item('History', CMD + (MAC ? 'Y' : 'H'), () => pages('history', 'History')), item('Downloads', '', loads), el('hr'),
+    item('Find in this page', CMD + 'F', () => { sideHide(); find() }, none), item('Larger', CMD + '+', () => zoom(.1), none), item('Smaller', CMD + '-', () => zoom(-.1), none), item('Copy the address', '', () => { native({ do: 'copy', text: cur.url }); toast('Copied') }, none), el('hr'),
+    tick('Block ads and trackers', prefs.ads !== false, on => { prefs.ads = on; native({ do: 'ads', on }); if (cur?.live) native({ do: 'reload', tab: cur.id }) }),
+    tick('Open my tabs again next time', prefs.restore !== false, on => prefs.restore = on),
+    el('label', { class: 'set' }, el('span', {}, 'Search with'), el('select', { onchange: e => { prefs.search = e.target.value; keep() } }, Object.entries(ENGINES).map(([k, [n]]) => el('option', { value: k, selected: k === prefs.search }, n)))), el('hr'),
+    el('button', { class: 'row', onclick: wipe }, el('span', {}, el('b', {}, 'Delete browser data'), el('small', {}, 'History, cookies and saved pages. Bookmarks stay.')))])
+}
+function wipe() {
+  sideShow('more', 'Delete browser data?', [el('p', {}, 'This deletes the history, cookies and saved pages of this browser. You are then signed out of every site here. Your bookmarks and downloads stay.'),
+    el('button', { class: 'b main', style: 'margin:8px 9px', onclick: () => { history_ = []; gone.length = 0; tabs.filter(t => t !== cur).forEach(t => close(t)); close(cur); native({ do: 'clear' }); keep(true); sideHide(); toast('Deleted') } }, 'Delete')], true)
+}
+const zoom = d => { if (!cur?.url) return; cur.zoom = d ? Math.min(3, Math.max(.4, +(cur.zoom + d).toFixed(1))) : 1; native({ do: 'zoom', tab: cur.id, by: cur.zoom }) }
+const reopen = () => { const u = gone.pop(); if (u) add({ url: u }) }
+function star() {
+  if (!cur?.url) return
+  const i = marks.findIndex(m => m.url === cur.url)
+  i >= 0 ? marks.splice(i, 1) : marks.unshift({ url: cur.url, title: cur.title || hostOf(cur.url), at: Date.now() / 1000 })
+  keep(); paint()
+}
+
+/* from the program around this page */
+window.fromNative = m => {
+  const t = tabs.find(x => x.id === m.tab)
+  if (m.ev === 'cookies') { asked.get(m.id)?.(m.list || []); return asked.delete(m.id) }
+  if (m.ev === 'key') return key(m)
+  if (m.ev === 'site') return m.site ? signIn(m.site) : undefined
+  if (m.ev === 'opened') { const from = tabs.find(x => x.id === m.from); if (tabs.some(x => x.id === m.tab)) return; return void add({ id: m.tab, url: m.url || 'about:blank', title: hostOf(m.url), priv: !!from?.priv }) }
+  if (m.ev === 'link') {
+    if (m.what === 'open') return void add({ url: m.url, front: false, priv: !!t?.priv })
+    if (m.what === 'copy') return native({ do: 'copy', text: m.url })
+    if (m.what === 'picture') return grab({ file: true, url: m.url, ref: t?.url, title: decodeURIComponent(m.url.split(/[?#]/)[0].split('/').pop() || '').slice(0, 100) || 'Picture' })
+    return grab({ page: true, url: m.url })
+  }
+  if (!t) return
+  if (m.ev === 'start') { t.found = []; t.loading = true; t.failed = '' }
+  if (m.ev === 'page') {
+    if (m.url != null && /^https?:/.test(m.url)) { if (m.url !== t.url) t.found = t.found.filter(f => f.at > Date.now() - 3000); t.url = m.url }
+    if (m.title != null) t.title = m.title || t.title
+    for (const k of ['loading', 'back', 'forward']) if (m[k] != null) t[k] = m[k]
+    if (m.loading === false && /^https?:/.test(t.url) && !t.priv && !S?.settings.forget) {
+      history_ = [{ url: t.url, title: t.title, at: Date.now() / 1000 }, ...history_.filter(h => h.url !== t.url)].slice(0, 1000)
+    }
+    keep()
+  }
+  if (m.ev === 'found') noteFound(t, m)
+  if (m.ev === 'fail') { t.failed = m.text || 'The site did not answer. Check the address and your connection.'; t.loading = false }
+  if (m.ev === 'closed') { t.live = false; return close(t) }
+  if (m.ev === 'file') { const f = { file: true, url: m.url, title: m.name || 'Download', size: m.size || 0, ref: t.url }; if (m.alone && tabs.length > 1) { const back = tabs[tabs.indexOf(t) - 1]; close(t); if (back) show(back) } return grab(f) }
+  if (m.ev === 'say') return toast(m.text)
+  if (t === cur && m.ev === 'page' && m.url) pageKey = ''
+  paint(); place()
+}
+function key({ k, shift }) {
+  const f = { t: () => shift ? reopen() : add(), n: () => add({ priv: !!shift }), w: () => close(), l: () => $('address').focus(), f: find, r: () => cur?.live && native({ do: 'reload', tab: cur.id }), d: star, h: () => MAC || pages('history', 'History'), y: () => pages('history', 'History'), j: loads,
+    '+': () => zoom(.1), '=': () => zoom(.1), '-': () => zoom(-.1), 0: () => zoom(0), '[': () => native({ do: 'back', tab: cur.id }), ']': () => native({ do: 'forward', tab: cur.id }), Tab: () => show(tabs[(tabs.indexOf(cur) + (shift ? -1 : 1) + tabs.length) % tabs.length]) }[k]
+  if (f) return f(), true
+  if (/^[1-9]$/.test(k)) { const t = k === '9' ? tabs.at(-1) : tabs[k - 1]; if (t) show(t); return true }
+}
+addEventListener('keydown', e => {
+  if (e.key === 'F5') { e.preventDefault(); return key({ k: 'r' }) }
+  if (!(MAC ? e.metaKey : e.ctrlKey) || e.altKey) { if (e.key === 'Escape' && side && !/INPUT/.test(e.target.tagName)) sideHide(); return }
+  if (/^[acvxz]$/i.test(e.key)) return
+  if (key({ k: e.key.length === 1 ? e.key.toLowerCase() : e.key, shift: e.shiftKey })) e.preventDefault()
+})
+addEventListener('contextmenu', e => { if (e.target.tagName !== 'INPUT') e.preventDefault() })
+for (const [id, i] of Object.entries({ plus: 'plus', back: 'back', forward: 'forward', star: 'star', loads: 'loads', more: 'more', sideback: 'back', sideclose: 'x' })) $(id).append(icon(i))
+$('plus').onclick = () => add(); $('back').onclick = () => native({ do: 'back', tab: cur.id }); $('forward').onclick = () => native({ do: 'forward', tab: cur.id })
+$('reload').onclick = () => cur.failed || !cur.live ? go(cur, cur.url) : native({ do: cur.loading ? 'stop' : 'reload', tab: cur.id })
+$('star').onclick = star; $('get').onclick = get
+$('loads').onclick = () => side === 'loads' ? sideHide() : loads(); $('more').onclick = () => side === 'more' ? sideHide() : menu()
+
+async function poll() {
+  try {
+    const before = S?.allowed
+    S = await api('state?quiet')
+    S.settings.theme ? document.documentElement.dataset.theme = S.settings.theme : delete document.documentElement.dataset.theme
+    if (before !== undefined && before !== S.allowed) { native({ do: 'net', ok: S.allowed }); if (S.allowed && cur?.url) { if (cur.live) native({ do: 'reload', tab: cur.id }); else go(cur, cur.url) } pageKey = ''; paint() }
+    drawJobs()
+  } catch {}
+}
+async function boot() {
+  const given = new URLSearchParams(location.hash.slice(1)); history.replaceState(0, '', location.pathname)
+  try { TOKEN = given.get('key') || sessionStorage.getItem('key') || '' } catch {}
+  if (given.get('ticket')) { const r = await fetch('/open', { method: 'POST', body: JSON.stringify({ ticket: given.get('ticket') }) }); if (r.ok) TOKEN = (await r.json()).token }
+  if (!TOKEN) return document.body.replaceChildren(el('p', { style: 'padding:40px' }, 'Only Haul itself can open this page.'))
+  try { sessionStorage.setItem('key', TOKEN) } catch {}
+  await poll()
+  let kept = {}; try { kept = await api('shelf') } catch {}
+  marks = kept.marks || []; history_ = kept.history || []; Object.assign(prefs, kept.prefs || {})
+  native({ do: 'ads', on: prefs.ads !== false }); native({ do: 'net', ok: S?.allowed !== false })
+  if (prefs.restore !== false) for (const t of kept.tabs || []) add({ url: t.url, title: t.title, asleep: true, front: false })
+  if (given.get('site')) signIn(given.get('site')); else add()
+  native({ do: 'ready' }); setInterval(poll, 900)
+}
+boot()
+</script>
+</body>
+</html>

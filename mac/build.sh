@@ -25,7 +25,7 @@ find "${LIB:?}/lib-dynload" -name '_tkinter*' -delete
 cp -R app "$RES/app"; touch "$RES/app/packaged"
 cp -R extension "$RES/app/extension"; rm -f "$RES/app/extension/make_safari.py"
 
-xcrun swiftc -O -target "$ARCH-apple-macos12.0" -o "$APP/Contents/MacOS/Haul" mac/Haul.swift -framework Cocoa -framework WebKit -framework SafariServices
+xcrun swiftc -O -target "$ARCH-apple-macos12.0" -o "$APP/Contents/MacOS/Haul" mac/Haul.swift -framework Cocoa -framework WebKit -framework SafariServices -framework Network
 sed "s/@VERSION@/$VERSION/" mac/Info.plist > "$APP/Contents/Info.plist"
 # The extension for Safari has to live inside the app
 APPEX="$APP/Contents/PlugIns/Haul Safari.appex"; mkdir -p "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"

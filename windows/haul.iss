@@ -29,6 +29,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\browser"
 
 [Files]
 Source: "..\build\win\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

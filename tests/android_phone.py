@@ -338,22 +338,61 @@ try:
     check('lists the stream', tap(r'live\.m3u8'))
     time.sleep(4)
     shot('8-chosen')
-    check('back in Haul with the choice', 'live.m3u8' not in (window("document.getElementById('panel').innerText") or 'x') and window("!!document.querySelector('#panel .foot .main')"))
-    window("document.querySelector('#panel .foot .main').click()")
-    time.sleep(1)
+    for _ in range(20):
+        if window("!!document.querySelector('#panel .foot .main')", 'sheet') is True:
+            break
+        time.sleep(1)
+    text = str(window("document.getElementById('panel').innerText", 'sheet'))
+    check('the choices open on top of the page', 'Sound only' in text and 'More options' in text and 'BrowserActivity' in sh('dumpsys activity activities | grep -i topResumed'), text)
+    shot('8a-choices')
+    window("document.querySelector('#panel .foot .main').click()", 'sheet')
+    time.sleep(2)
+    check('and you stay in the browser', 'BrowserActivity' in sh('dumpsys activity activities | grep -i topResumed') and 'no such page' in str(window('1', 'sheet')))
     j = wait(api('state')['jobs'][0]['id'])
     check('the found stream downloads', j['status'] == 'done' and j['url'].endswith('live.m3u8'), j)
     last = [h for p, h in seen if p == 'live.m3u8'][-1]
     check('with the page as its origin and your sign-in', last.get('Referer', '').endswith('/page') and 'member=yes' in last.get('Cookie', ''), last)
+    check('leaving the browser', tap('Back to your downloads'))
+    time.sleep(2)
     window("document.getElementById('b-browse').click()")
     time.sleep(5)
     check('the browser remembers its tabs', window('location.pathname', '/page') == '/page')
     check('a file link in a page', tap('GET THE FILE'))
-    time.sleep(5)
-    window("document.querySelector('#panel .foot .main').click()")
+    time.sleep(6)
+    window("document.querySelector('#panel .foot .main').click()", 'sheet')
     time.sleep(1)
     j = wait(api('state')['jobs'][0]['id'])
     check('is caught and downloaded', j['status'] == 'done' and 'report' in j['title'] and same(j, 'big.bin'), j)
+
+    def private(path):
+        ok = tap('^[|]More$') and tap('New private tab')
+        time.sleep(2)
+        ok = ok and tap('Search or enter an address')
+        sh(f"input text '{B}/{path}'")
+        sh('input keyevent ENTER')
+        time.sleep(6)
+        return ok
+
+    seen.clear()
+    check('a private tab', private('page'))
+    head = next((h for p, h in seen if p == 'page'), {})
+    check('the site does not know you there', head and 'member' not in head.get('Cookie', ''), head)
+    kept = sh(f'run-as {PKG} cat shared_prefs/{sh(f"run-as {PKG} ls shared_prefs").split()[0]}')
+    shot('8b-private')
+    check('find in the page', tap('^[|]More$') and tap('Find in this page') and tap('^Close[|]'))
+    check('the list of tabs', tap('^[|]Tabs$'))
+    time.sleep(1)
+    shot('8c-tabs')
+    both = [x.get('text') for x in screen()]
+    check('shows both, one of them private', any((x or '').endswith('10.0.2.2') and 'Private' in x for x in both) and sum('10.0.2.2' in (x or '') for x in both) >= 2, both)
+    sh('input keyevent BACK')
+    time.sleep(1)
+    check('leaving it', tap('Back to your downloads'))
+    time.sleep(2)
+    window("document.getElementById('b-browse').click()")
+    time.sleep(4)
+    check('and it is gone', not any('Private' in (x.get('text') or '') for x in screen()) and tap('Back to your downloads'))
+    time.sleep(2)
 
     print('-- privacy')
     check('no VPN is seen as no VPN', api('state')['vpn'] is False)
@@ -389,6 +428,8 @@ try:
     for n in range(7):  # the moment of the drop is what matters, so more than once
         sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn on')
         time.sleep(4 + 0.7 * n)
+        if n in (2, 4):  # also with a private tab in front
+            check('private tab with the VPN on', private('page?secret'))
         tries = [x for x in sh('cat /proc/net/tcp /proc/net/tcp6').splitlines() if re.search(r':1FA3 0[12] ', x)]  # open, or trying to
         sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn off')
         time.sleep(4)

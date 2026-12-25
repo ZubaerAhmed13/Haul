@@ -23,6 +23,9 @@ Copy-Item -Recurse app "$out\app"
 New-Item -ItemType File "$out\app\packaged" | Out-Null
 Copy-Item -Recurse extension "$out\app\extension"
 Remove-Item "$out\app\extension\make_safari.py"
+dotnet build windows\browser\HaulBrowser.csproj -c Release -o "$out\browser" --nologo -v quiet "-p:Version=$version"; Check
+Get-ChildItem "$out\browser" -Include *.pdb, *.xml -Recurse | Remove-Item
+foreach ($f in 'HaulBrowser.exe', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll') { if (-not (Test-Path "$out\browser\$f")) { throw "No $f" } }
 Copy-Item windows\haul.ico "$out\haul.ico"
 & $py -m compileall -q "$out\python\Lib" "$out\app" | Out-Null
 
