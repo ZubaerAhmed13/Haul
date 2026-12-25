@@ -389,7 +389,7 @@ try:
     for n in range(7):  # the moment of the drop is what matters, so more than once
         sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn on')
         time.sleep(4 + 0.7 * n)
-        tries = [x for x in sh('cat /proc/net/tcp /proc/net/tcp6').splitlines() if ':1FA3 ' in x]
+        tries = [x for x in sh('cat /proc/net/tcp /proc/net/tcp6').splitlines() if re.search(r':1FA3 0[12] ', x)]  # open, or trying to
         sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn off')
         time.sleep(4)
         check(f'also the {n + 2}. time, while the browser is trying', not seen and tries and all('0200630A:' in x for x in tries), (seen, tries))

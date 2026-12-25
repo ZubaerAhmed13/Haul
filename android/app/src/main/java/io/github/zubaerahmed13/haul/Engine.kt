@@ -11,6 +11,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import android.webkit.WebView
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -88,8 +89,11 @@ object Engine {
             val g = gate ?: Gate(::dialThroughVpn).also { gate = it }
             // No "direct" as a second choice: without the gate, nothing loads.
             control.setProxyOverride(ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${g.port}").build(), app.mainExecutor()) {
-                gated = needVpn
-                if (!needVpn) guardBrowser() else tell()
+                // Closes what is still open from before. This is the one public function that makes the browser do so.
+                WebView.clearClientCertPreferences {
+                    gated = needVpn
+                    if (!needVpn) guardBrowser() else tell()
+                }
             }
         } else if (!needVpn && gated) {
             gated = false
