@@ -411,7 +411,7 @@ finally:
     if not WIN:
         try:
             os.killpg(proc.pid, 9)  # strace does not pass on the request to end
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # already gone; macOS says it the second way
             pass
     address(False)
 if STRACE:

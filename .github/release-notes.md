@@ -11,6 +11,8 @@
 
 **Android:** open the file on the phone. Android asks once whether your browser may install apps: allow it, then go back and tap Install. If Play Protect warns that it doesn't know the app, that is because it isn't from the Play Store.
 
+**1.4.1** is the same as 1.4.0, but with the files for all devices.
+
 **New in 1.4**
 - Haul for Android 8 and newer: the same engine with a phone layout, a built-in browser with tabs that finds videos while you watch, ad blocking, Share to Haul, downloads in the background, torrents, and the same VPN and Tor protection
 
