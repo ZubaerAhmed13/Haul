@@ -10,7 +10,9 @@ android {
     namespace = "io.github.zubaerahmed13.haul"
     compileSdk = 35
     defaultConfig {
-        applicationId = "io.github.zubaerahmed13.haul"
+        // Android tells this name to every website opened in the built-in browser, and offers no way to stop that.
+        // So it says nothing about who made or uses the app. It can never change, or updates stop working.
+        applicationId = "app.hl.browser"
         minSdk = 26
         targetSdk = 34
         versionCode = major * 10000 + minor * 100 + patch

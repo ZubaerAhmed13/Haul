@@ -215,7 +215,7 @@ class BrowserActivity : Activity() {
             setGeolocationEnabled(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = userAgentString.replace("; wv", "").replace(Regex("""Version/[\d.]+ """), "")
-            // Otherwise every website would be told that this is Haul.
+            // Otherwise every website would be told the internal name of this app. Few phones can do this yet.
             if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet())
             if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, false)
         }

@@ -23,7 +23,7 @@ from PIL import Image
 
 APK, SHOTS = sys.argv[1], Path(sys.argv[2])
 SHOTS.mkdir(exist_ok=True)
-PKG = 'io.github.zubaerahmed13.haul'
+PKG, WINDOW = 'app.hl.browser', 'app.hl.browser/io.github.zubaerahmed13.haul.MainActivity'
 SDK = 0
 M = Path(tempfile.mkdtemp())
 bad = []
