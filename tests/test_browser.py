@@ -220,11 +220,19 @@ print("CUT", time.time() - t < 0.5, n)
 c, a = line({port}); print("CLOSED", a.startswith(b"HTTP/1.1 599"))
 h.vpn = "127.0.0.2"; g.changed(); time.sleep(.2)
 c, a = line({port}); print("BACK", b"200" in a)
+good = 0
+for n in range(40):  # the very first connection after a change must survive the next look at the line
+    h.vpn = None; g.changed(); h.vpn = "127.0.0.2"
+    c, a = line({drip.getsockname()[1]}); g.changed(); time.sleep(.05); c.settimeout(2)
+    try: good += b"200" in a and len(c.recv(5)) > 0 and len(c.recv(5)) > 0
+    except OSError: pass
+print("STEADY", good)
 '''
     out = subprocess.run([PY, '-c', code], capture_output=True, text=True, timeout=60)
     check('VPN: leaves from the address of the VPN', 'OPEN True True' in out.stdout and any(s[0] == '/vpn' and s[1] == '127.0.0.2' for s in seen), out)
     check('VPN ends: open connections are cut at once', 'CUT True' in out.stdout, out)
     check('VPN ends: nothing new gets out', 'CLOSED True' in out.stdout, out)
+    check('VPN is back: the first connection stays', 'STEADY 40' in out.stdout, out)
     check('VPN is back: it works again', 'BACK True' in out.stdout, out)
 TUNNEL.unlink()
 time.sleep(1.5)

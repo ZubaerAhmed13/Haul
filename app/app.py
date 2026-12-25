@@ -1409,6 +1409,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/settings':
                 with h.lock:
                     h.settings = clean_settings(b, h.settings)
+                h.gate.changed()
                 write_json(DATA / 'settings.json', h.settings)
                 out = h.settings
             elif path == '/api/pick-folder':

@@ -68,10 +68,16 @@ class Gate:
 
     def changed(self):
         """Called several times a second. Connections of an earlier line end at once."""
+        if self.loop and self.now() != self.line:
+            self.loop.call_soon_threadsafe(self.sync)
+
+    def sync(self):
+        """Only ever runs in the gate's own thread, so that a fresh connection is never taken for an old one."""
         line = self.now()
-        if self.loop and line != self.line:
+        if line != self.line:
             self.line = line
-            self.loop.call_soon_threadsafe(self.cut)
+            self.cut()
+        return line
 
     def cut(self):
         for w in list(self.open):
@@ -91,6 +97,7 @@ class Gate:
             if not hmac.compare_digest(given, self.good):
                 writer.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Haul"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
                 return await writer.drain()
+            line = self.sync()
             try:
                 if method == 'CONNECT':
                     host, port = split_host(target, 443)
@@ -104,7 +111,7 @@ class Gate:
                 writer.write(b'HTTP/1.1 599 Not reachable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
                 return await writer.drain()
             self.open |= {writer, far}
-            if self.line != self.now():
+            if self.sync() != line:
                 return  # the VPN ended while this connection was being made
             if method == 'CONNECT':
                 writer.write(b'HTTP/1.1 200 OK\r\n\r\n')

@@ -22,6 +22,8 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         seen.append((time.time(), self.path))
         kind, body = ('text/html', PAGES[self.path]) if self.path in PAGES else ('application/vnd.apple.mpegurl', MASTER) if self.path.endswith('.m3u8') else ('video/mp4', b'\0' * 300_000)
+        if self.path == '/favicon.ico':
+            return self.send_error(404)
         self.send_response(200)
         if self.path == '/file':
             self.send_header('Content-Disposition', 'attachment; filename="report.zip"')
