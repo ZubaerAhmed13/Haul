@@ -497,3 +497,4 @@ except Exception as e:
     bad.append(repr(e))
 print(f'{len(bad)} failed: {bad}' if bad else 'Everything passed')
 sys.exit(bool(bad))
+# diag
