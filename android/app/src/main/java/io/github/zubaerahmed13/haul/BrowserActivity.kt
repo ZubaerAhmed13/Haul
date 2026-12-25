@@ -337,6 +337,7 @@ class BrowserActivity : Activity() {
         if (!ok && !shut) {
             sleep()
             shut = true
+            android.util.Log.i("Haul", "DIAG shut")
             endFull()
             holder.removeAllViews()
             tabs.forEach { it.web.destroy() }
@@ -390,6 +391,7 @@ class BrowserActivity : Activity() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val u = request.url
             if (u.scheme != "http" && u.scheme != "https") return null
+            android.util.Log.i("Haul", "DIAG ask main=${request.isForMainFrame} $u may=${Engine.mayLoad()}")
             if (!Engine.mayLoad()) return empty
             // Emptied here and not only when the page "starts": Android reports that late, after the first videos.
             if (request.isForMainFrame) {

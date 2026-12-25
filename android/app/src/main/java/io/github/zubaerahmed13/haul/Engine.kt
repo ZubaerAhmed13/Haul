@@ -81,7 +81,7 @@ object Engine {
         val net = if (needVpn) vpnNet else null
         if (net == tied) return@post
         if (net != null || !needVpn) {
-            cm.bindProcessToNetwork(net)
+            Log.i(TAG, "DIAG bind to $net: ${cm.bindProcessToNetwork(net)}")
             tied = net
         } else {
             BrowserActivity.current?.applyNetwork()
@@ -89,6 +89,7 @@ object Engine {
             freeing = true
             main.postDelayed({
                 freeing = false
+                Log.i(TAG, "DIAG free $vpnNet")
                 if (vpnNet == null) { cm.bindProcessToNetwork(null); tied = null }
             }, 800)
         }
@@ -279,6 +280,7 @@ object Engine {
         if (now?.second != vpn || now?.first != vpnNet || !file.exists()) {
             vpnNet = now?.first
             vpn = now?.second
+            Log.i(TAG, "DIAG see $now")
             Log.i(TAG, if (vpn != null) "VPN on" else "VPN off")
             val part = File(data, "tunnel.part")
             part.writeText(vpn ?: "")
