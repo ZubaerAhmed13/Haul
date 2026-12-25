@@ -19,7 +19,7 @@ home, shots = Path(sys.argv[1]), Path(sys.argv[2])
 shots.mkdir(exist_ok=True)
 data = Path(tempfile.mkdtemp())
 (data / 'settings.json').write_text(json.dumps({'folder': str(data / 'out'), 'auto_update': False}))
-env = {**os.environ, 'HAUL_DATA': str(data), 'HAUL_NO_WINDOW': '1', 'HAUL_TEST_TUNNEL': str(data / 'none'), 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS': '--remote-debugging-port=0'}
+env = {**os.environ, 'HAUL_DATA': str(data), 'HAUL_NO_WINDOW': '1', 'HAUL_TEST_TUNNEL': str(data / 'none'), 'HAUL_TRACE': '1', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS': '--remote-debugging-port=0'}
 haul = subprocess.Popen([str(home / 'python' / 'python.exe'), '-s', str(home / 'app' / 'app.py')], env=env)
 for _ in range(80):
     time.sleep(0.5)
@@ -62,10 +62,16 @@ with sync_playwright() as p:
     bar.wait_for_selector('#tiles button', timeout=30000)
     text = bar.evaluate('async () => {' + browser_site.script + '}')
     bad = browser_site.judge(text)
-    for f in (data / 'browser' / 'errors.txt', data / 'haul.log'):
+    for f in (data / 'browser' / 'steps.txt', data / 'browser' / 'errors.txt', data / 'haul.log'):
         if f.exists():
             print('--', f.name, f.read_text(errors='replace')[-3000:])
     if bad:
+        print(subprocess.run(['powershell', '-Command', "Get-CimInstance Win32_Process | ? Name -match 'webview|HaulBrowser' | % { $_.Name + ' ' + $_.ProcessId + ' ' + $_.CommandLine.Substring(0, [Math]::Min(420, $_.CommandLine.Length)) }"], capture_output=True, text=True).stdout[:6000])
+        try:
+            from PIL import ImageGrab
+            ImageGrab.grab().save(shots / 'windows-screen.png')
+        except Exception as e:
+            print('No picture of the screen:', e)
         print('-- pages', urllib.request.urlopen(f'http://127.0.0.1:{door("pages")}/json').read().decode()[:2000])
         print('-- tabs', bar.evaluate('JSON.stringify(tabs)'))
     bar.screenshot(path=str(shots / 'windows-bar.png'))

@@ -125,6 +125,7 @@ sealed class Window : Form
         var quiet = own.CreateCoreWebView2ControllerOptions();
         quiet.IsInPrivateModeEnabled = true;
         await shell.EnsureCoreWebView2Async(own, quiet);
+        Step("shell " + own.BrowserVersionString);
         pages = await Room("pages", $"--proxy-server=http://127.0.0.1:{gate} --proxy-bypass-list=<-loopback> --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp");
         var core = shell.CoreWebView2;
         core.Settings.AreDevToolsEnabled = core.Settings.AreDefaultContextMenusEnabled = core.Settings.IsStatusBarEnabled = false;
@@ -150,6 +151,12 @@ sealed class Window : Form
         try { File.AppendAllText(Path.Combine(data, "errors.txt"), $"{DateTime.Now:s} {x.GetType().Name} {x.HResult:x}\r\n{x.StackTrace}\r\n"); } catch (Exception) { }
     }
 
+    void Step(string text)
+    {
+        if (Environment.GetEnvironmentVariable("HAUL_TRACE") == null) return;
+        try { File.AppendAllText(Path.Combine(data, "steps.txt"), $"{DateTime.Now:HH:mm:ss.fff} {text}\r\n"); } catch (Exception) { }
+    }
+
     bool Mine(string uri) => uri == origin || uri.StartsWith(origin + "/", StringComparison.Ordinal);
 
     void Tell(object m)
@@ -162,6 +169,7 @@ sealed class Window : Form
     async Task Do(Dictionary<string, object> m)
     {
         var id = Get(m, "tab");
+        Step($"do {Get(m, "do")} {id}");
         tabs.TryGetValue(id, out var t);
         if (t != null) await t.Ready;
         switch (Get(m, "do"))
@@ -217,17 +225,21 @@ sealed class Window : Form
         o.ProfileName = t.Private ? "private" : "pages";
         o.IsInPrivateModeEnabled = t.Private;
         _ = t.View.Handle;  // a tab that is not visible yet has no window of its own, and would wait for one for ever
+        Step("making " + t.Id);
         await t.View.EnsureCoreWebView2Async(pages, o);
+        Step("made " + t.Id);
         var core = t.View.CoreWebView2;
         var s = core.Settings;
         s.IsWebMessageEnabled = s.AreHostObjectsAllowed = s.AreDevToolsEnabled = s.AreBrowserAcceleratorKeysEnabled = false;
         s.IsPasswordAutosaveEnabled = s.IsGeneralAutofillEnabled = false;
         s.IsReputationCheckingRequired = !strict;  // Microsoft's check tells Microsoft which pages you open
         await core.AddScriptToExecuteOnDocumentCreatedAsync(NoCalls);
+        Step("script " + t.Id);
         var hosts = start.TryGetValue("ads", out var list) && list is System.Collections.IEnumerable all ? all.Cast<object>().Select(x => Convert.ToString(x) ?? "").ToList() : new List<string>();
         foreach (var host in hosts.Where(h => h != ""))
             foreach (var pattern in new[] { $"*://{host}/*", $"*://*.{host}/*" })
                 core.AddWebResourceRequestedFilter(pattern, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        Step("filters " + t.Id);
         core.WebResourceRequested += (_, e) =>
         {
             if (ads && e.ResourceContext != CoreWebView2WebResourceContext.Document) e.Response = pages.CreateWebResourceResponse(null, 403, "Blocked", "");
@@ -290,6 +302,7 @@ sealed class Window : Form
         core.ProcessFailed += (_, e) => { if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.UtilityProcessExited && e.ProcessFailedKind != CoreWebView2ProcessFailedKind.GpuProcessExited) Tell(new { ev = "fail", tab = t.Id, text = "This page stopped working." }); };
         core.ContextMenuRequested += (_, e) => Menu(t, e);
         t.View.KeyDown += (_, e) => Keys_(e);
+        Step("ready " + t.Id);
     }
 
     void Page(Tab t, bool? loading)
