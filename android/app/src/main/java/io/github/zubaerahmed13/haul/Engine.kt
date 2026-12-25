@@ -8,10 +8,12 @@ import android.net.NetworkCapabilities
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
-import android.webkit.WebView
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -89,11 +91,9 @@ object Engine {
             val g = gate ?: Gate(::dialThroughVpn).also { gate = it }
             // No "direct" as a second choice: without the gate, nothing loads.
             control.setProxyOverride(ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${g.port}").build(), app.mainExecutor()) {
-                // Closes what is still open from before. This is the one public function that makes the browser do so.
-                WebView.clearClientCertPreferences {
-                    gated = needVpn
-                    if (!needVpn) guardBrowser() else tell()
-                }
+                cutLoose()
+                gated = needVpn
+                if (!needVpn) guardBrowser() else tell()
             }
         } else if (!needVpn && gated) {
             gated = false
@@ -102,6 +102,19 @@ object Engine {
     } }
 
     private fun Context.mainExecutor() = Executor { main.post(it) }
+
+    /** Cuts every connection of this app that leaves the phone without the VPN's address, such as an idle one
+     *  that the browser keeps from before. */
+    private fun cutLoose() {
+        for (name in File("/proc/self/fd").list() ?: return) try {
+            if (!Os.readlink("/proc/self/fd/$name").startsWith("socket:")) continue
+            ParcelFileDescriptor.fromFd(name.toInt()).use { copy ->
+                val far = Os.getpeername(copy.fileDescriptor) as? InetSocketAddress ?: return@use
+                val own = Os.getsockname(copy.fileDescriptor) as? InetSocketAddress ?: return@use
+                if (!far.address.isLoopbackAddress && own.address.hostAddress != vpn) Os.shutdown(copy.fileDescriptor, OsConstants.SHUT_RDWR)
+            }
+        } catch (_: Exception) {}  // closed in the meantime, or not connected
+    }
 
     /** Can only send from the address of the VPN. When the VPN is gone, that address is gone, and this fails. */
     private fun dialThroughVpn(host: String, port: Int): Socket {
@@ -316,6 +329,7 @@ object Engine {
             val part = File(data, "tunnel.part")
             part.writeText(vpn ?: "")
             part.renameTo(file)
+            if (needVpn) cutLoose()
             if (vpn == null) gate?.drop()
             tell()
         }
