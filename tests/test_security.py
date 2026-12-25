@@ -1,5 +1,5 @@
 """Attacks Haul the way a hostile website, a curious internet provider or another program would.
-Linux only, as root: it needs an address that looks like the internet but stays on this computer."""
+Needs administrator rights, for an address that looks like the internet but stays on this computer."""
 import base64
 import http.client
 import http.server
@@ -24,7 +24,23 @@ ROOT = Path(tempfile.mkdtemp(prefix='haul sec '))
 DATA, OUT = ROOT / 'data', ROOT / 'out'
 DATA.mkdir()
 WEB = '203.0.113.5'  # an address reserved for examples: nobody on the internet has it
-subprocess.run(['ip', 'addr', 'add', WEB + '/32', 'dev', 'lo'], capture_output=True)
+WIN, MAC = os.name == 'nt', sys.platform == 'darwin'
+LOOP = 'Loopback Pseudo-Interface 1'
+
+
+def address(on):
+    subprocess.run(['netsh', 'interface', 'ipv4', *(['add', 'address', LOOP, WEB, '255.255.255.255'] if on else ['delete', 'address', LOOP, WEB])] if WIN else
+                   ['sudo', 'ifconfig', 'lo0', *(['alias', WEB, '255.255.255.255'] if on else ['-alias', WEB])] if MAC else
+                   ['ip', 'addr', 'add' if on else 'del', WEB + '/32', 'dev', 'lo'], capture_output=True)
+    for _ in range(40 if on else 0):  # Windows takes a moment
+        try:
+            return socket.create_server((WEB, 0)).close()
+        except OSError:
+            time.sleep(0.5)
+
+
+address(True)
+FFMPEG = shutil.which('ffmpeg') or subprocess.run([PY, '-s', '-c', 'import imageio_ffmpeg as f; print(f.get_ffmpeg_exe())'], capture_output=True, text=True).stdout.strip()
 bad = []
 
 
@@ -33,9 +49,9 @@ def check(name, good, info=''):
     bad.extend([] if good else [name])
 
 
-subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=4', '-f', 'lavfi', '-i', 'sine=440:d=4', '-shortest',
+subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=4', '-f', 'lavfi', '-i', 'sine=440:d=4', '-shortest',
                 '-c:v', 'libx264', '-c:a', 'aac', 'clip.mp4'], cwd=ROOT, check=True)
-subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', 'clip.mp4', '-c', 'copy', '-hls_time', '2', 'good.m3u8'], cwd=ROOT, check=True)
+subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', 'clip.mp4', '-c', 'copy', '-hls_time', '2', 'good.m3u8'], cwd=ROOT, check=True)
 subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'k.pem', '-out', 'c.pem', '-days', '30', '-subj',
                 '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], cwd=ROOT, check=True, capture_output=True)
 web_seen, router_seen, names_seen, tor_seen = [], [], [], []
@@ -361,8 +377,9 @@ for f in (lambda: socket.create_connection(('{WEB}', {PORT}), 3), lambda: socket
     sealed[-1] ^= 1
     (DATA / 'cookies.enc').write_bytes(sealed)
     check('a changed one is refused', api('state')['signed'] == [])
-    fake = ROOT / 'security'
-    fake.write_text(f'''#!{sys.executable}
+    if not WIN:
+        fake = ROOT / 'security'
+        fake.write_text(f'''#!{sys.executable}
 import sys, os
 f = {str(ROOT / 'keychain')!r}
 open({str(ROOT / 'args')!r}, 'a').write(' '.join(sys.argv) + chr(10))
@@ -371,8 +388,8 @@ elif os.path.exists({str(ROOT / 'locked')!r}): sys.exit(36)
 elif os.path.exists(f): print(open(f).read())
 else: sys.exit(44)
 ''')
-    fake.chmod(0o755)
-    keychain = [PY, '-s', '-c', f'''
+        fake.chmod(0o755)
+        keychain = [PY, '-s', '-c', f'''
 import sys, pathlib; sys.path.insert(0, {str(APP.parent)!r}); import vault
 d = pathlib.Path({str(ROOT)!r}); v = vault.Vault(d)
 try:
@@ -380,18 +397,19 @@ try:
     print(vault.Vault(d).load(d / 'x.enc'), (d / 'key.bin').exists())
 except vault.Locked as e: print('Locked', e)
 ''']
-    env = {**ENV, 'HAUL_TEST_SECURITY': str(fake)}
-    out = subprocess.run([*keychain, 'save'], env=env, capture_output=True, text=True)
-    key = (ROOT / 'keychain').read_text()
-    check('on a Mac the key is only in the keychain', out.stdout == 'hello False\n' and len(key) == 64 and key not in (ROOT / 'args').read_text(), out)
-    (ROOT / 'locked').touch()
-    out = subprocess.run([*keychain, 'load'], env=env, capture_output=True, text=True).stdout
-    check('a locked keychain stays locked', out.startswith('Locked') and (ROOT / 'keychain').read_text() == key, out)
+        env = {**ENV, 'HAUL_TEST_SECURITY': str(fake)}
+        out = subprocess.run([*keychain, 'save'], env=env, capture_output=True, text=True)
+        key = (ROOT / 'keychain').read_text()
+        check('on a Mac the key is only in the keychain', out.stdout == 'hello False\n' and len(key) == 64 and key not in (ROOT / 'args').read_text(), out)
+        (ROOT / 'locked').touch()
+        out = subprocess.run([*keychain, 'load'], env=env, capture_output=True, text=True).stdout
+        check('a locked keychain stays locked', out.startswith('Locked') and (ROOT / 'keychain').read_text() == key, out)
 finally:
     proc.terminate()
     time.sleep(1.5)
-    subprocess.run(['pkill', '-f', str(DATA)], capture_output=True)
-    subprocess.run(['ip', 'addr', 'del', WEB + '/32', 'dev', 'lo'], capture_output=True)
+    if not WIN:
+        subprocess.run(['pkill', '-f', str(DATA)], capture_output=True)
+    address(False)
 if STRACE:
     question = lambda text: [x for x in text.splitlines() if re.search(r'send(to|mmsg)\(', x) and re.search(r'site|unknown|other|rebind', x)
                              and r'"\5\1\0\3' not in x and '"GET ' not in x]  # that is the question to Tor, where it belongs

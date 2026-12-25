@@ -31,6 +31,8 @@ jobs:
         run: python3 tests/crash_save.py
       - name: Unpacking and updating
         run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_archive.py && python3 tests/test_update.py build/arm64/Haul.app/Contents/Resources/python/bin/python3
+      - name: Attack it
+        run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_vault.py && python3 tests/test_security.py build/arm64/Haul.app/Contents/Resources/python/bin/python3
       - name: Open the app like a user would
         run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
       - name: Does macOS accept the Safari extension?
@@ -81,6 +83,10 @@ jobs:
         run: '& "$env:HAUL_DIR\python\python.exe" -B tests\test_profile.py'
       - name: Crash while saving
         run: python tests\crash_save.py
+      - name: Attack it
+        shell: pwsh
+        env: {PYTHONUTF8: '1'}
+        run: '$py = "$env:HAUL_DIR\python\python.exe"; & $py -B tests\test_archive.py; if ($LASTEXITCODE) { exit 1 }; & $py -B tests\test_vault.py; if ($LASTEXITCODE) { exit 1 }; python tests\test_security.py $py'
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*.exe, compression-level: 0}
   release:

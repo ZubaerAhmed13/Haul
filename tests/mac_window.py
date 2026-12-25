@@ -48,7 +48,17 @@ assert found.exists(), 'The browser test gave no answer'
 seen = json.loads(found.read_text())
 print('Browser found:', seen)
 assert {f['kind'] for f in seen} >= {'m3u8', 'mp4'} and all(f['ref'].endswith('/player') for f in seen), 'The browser missed a video'
-port = json.loads((data / 'port.json').read_text())['port']
+info = json.loads((data / 'port.json').read_text())
+port = info['port']
+
+
+def api(path, body=None):
+    return json.load(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}/api/{path}', body, {'X-Token': info['token']}), timeout=10))
+
+
+api('offer', b'{"url": "https://example.com/"}')
+time.sleep(4)
+assert api('state')['offer'] is None, 'The window has no key: it did not fetch what was offered to it'
 p.terminate()
 p.wait(20)
 time.sleep(3)

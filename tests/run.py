@@ -46,9 +46,10 @@ def boot():
     for _ in range(240):
         time.sleep(0.25)
         try:
-            url = 'http://127.0.0.1:%d' % json.loads((DATA / 'port.json').read_text())['port']
-            token = json.loads((DATA / 'port.json').read_text())['token']
-            return
+            info = json.loads((DATA / 'port.json').read_text())
+            url, token = 'http://127.0.0.1:%d' % info['port'], info['token']
+            if 'jobs' in api('state'):  # after a crash the old file may still be there for a moment
+                return
         except (OSError, ValueError):
             pass
     log = DATA / 'haul.log'

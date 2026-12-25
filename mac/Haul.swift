@@ -40,8 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.setFrameAutosaveName("Main")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        findServer { port in
-            if let port = port { self.show(port) } else { self.startServer() }
+        findServer { port, key in
+            if let port = port { self.show(port, key) } else { self.startServer() }
         }
     }
 

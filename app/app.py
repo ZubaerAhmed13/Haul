@@ -1309,6 +1309,7 @@ def main():
     if port := already_running():
         answer = call(port, '/api/ticket')
         return open_window(f'http://127.0.0.1:{port}', page, answer['ticket']) if answer else None
+    (DATA / 'port.json').unlink(missing_ok=True)  # left over from a crash, with a key that no longer fits
     if sys.stderr is None or not sys.stderr.isatty():
         sys.stdout = sys.stderr = open(DATA / 'haul.log', 'w', encoding='utf-8', buffering=1)
     haul = Handler.haul = Haul()
