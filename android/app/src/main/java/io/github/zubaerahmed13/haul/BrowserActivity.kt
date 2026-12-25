@@ -363,7 +363,7 @@ class BrowserActivity : Activity() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val u = request.url
             if (u.scheme != "http" && u.scheme != "https") return null
-            if (!Engine.browserAllowed) return empty
+            if (!Engine.mayLoad()) return empty
             if (blockAds && !request.isForMainFrame && isAd(u.host ?: "")) return empty
             val kind = kindOf(u)
             val streamed = request.requestHeaders.keys.any { it.equals("Range", true) }

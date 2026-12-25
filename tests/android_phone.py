@@ -188,6 +188,8 @@ def window(code, which='127.0.0.1'):
             break
         except (OSError, StopIteration, ValueError):
             time.sleep(1)
+    else:
+        return 'no such page open'
     ws = websocket.create_connection(page['webSocketDebuggerUrl'], timeout=30, suppress_origin=True)
     ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': code, 'awaitPromise': True, 'returnByValue': True, 'userGesture': True}}))
     while True:
@@ -377,6 +379,14 @@ try:
     sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn off')
     time.sleep(8)
     check('when the VPN drops everything stops', api('state')['vpn'] is False and not seen and job(l)['status'] in ('queued', 'waiting', 'error'), (seen, job(l)))
+    for n in range(4):  # the moment of the drop is what matters, so more than once
+        sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn on')
+        time.sleep(5 + 2 * n)
+        sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn off')
+        time.sleep(4)
+        check(f'also the {n + 2}. time', not seen, seen)
+        seen.clear()
+    time.sleep(2)
     check('the browser says why it is closed', any('Connect your VPN' in (n.get('text') or '') for n in screen()))
     shot('9b-dropped')
     sh('input keyevent BACK')
@@ -386,6 +396,7 @@ try:
     window("api('settings', {vpn_only: false, forget: false})")
     api('job', {'id': l, 'action': 'remove'})
     api('job', {'id': k, 'action': 'resume'})
+    time.sleep(3)
     window("document.getElementById('b-browse').click()")
     time.sleep(5)
     check('the browser opens again with its page', window('location.pathname', '/page') == '/page')

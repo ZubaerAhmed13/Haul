@@ -61,7 +61,9 @@ object Engine {
     @Volatile var needVpn = false
         private set
     val browserAllowed get() = !needVpn || vpn != null
+    @Volatile private var vpnNet: Network? = null
     private var tied: Network? = null
+    private var freeing = false
 
     fun setNeedVpn(on: Boolean) {
         needVpn = on
@@ -75,14 +77,20 @@ object Engine {
      *  which it needs to talk to its own engine. */
     private fun tie() = main.post {
         val cm = app.getSystemService(ConnectivityManager::class.java)
-        val net = if (needVpn && vpn != null) cm.activeNetwork else null
+        // Exactly the connection that was recognised as the VPN. Asking again for "the current one" could already give the Wi-Fi.
+        val net = if (needVpn) vpnNet else null
         if (net == tied) return@post
         if (net != null || !needVpn) {
             cm.bindProcessToNetwork(net)
             tied = net
         } else {
             BrowserActivity.current?.applyNetwork()
-            main.postDelayed({ if (vpn == null) { cm.bindProcessToNetwork(null); tied = null } }, 800)
+            if (freeing) return@post
+            freeing = true
+            main.postDelayed({
+                freeing = false
+                if (vpnNet == null) { cm.bindProcessToNetwork(null); tied = null }
+            }, 800)
         }
     }
 
@@ -251,24 +259,29 @@ object Engine {
     }
 
     @Synchronized
-    private fun lookAtNetworkNow(): String? {
+    private fun lookAtNetworkNow(): Pair<Network, String>? {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val net = cm.activeNetwork ?: return null
         if (cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
         val link = cm.getLinkProperties(net) ?: return null
         val outside = InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))
         if (link.routes.none { it.matches(outside) }) return null  // a VPN for a company network only
-        return link.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress
+        return link.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress?.let { net to it }
     }
+
+    /** Asked before every single thing the browser loads. */
+    fun mayLoad() = !needVpn || (vpnNet != null && app.getSystemService(ConnectivityManager::class.java).activeNetwork == vpnNet)
 
     private val netLock = Any()
     private fun lookAtNetwork() = synchronized(netLock) {
         val now = try { lookAtNetworkNow() } catch (e: Exception) { null }
         val file = File(data, "tunnel")
-        if (now != vpn || !file.exists()) {
-            vpn = now
+        if (now?.second != vpn || now?.first != vpnNet || !file.exists()) {
+            vpnNet = now?.first
+            vpn = now?.second
+            Log.i(TAG, if (vpn != null) "VPN on" else "VPN off")
             val part = File(data, "tunnel.part")
-            part.writeText(now ?: "")
+            part.writeText(vpn ?: "")
             part.renameTo(file)
             tie()
             tell()
