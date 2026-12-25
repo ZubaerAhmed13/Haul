@@ -1,6 +1,5 @@
 """Attacks Haul the way a hostile website, a curious internet provider or another program would.
 Needs administrator rights, for an address that looks like the internet but stays on this computer."""
-import base64
 import http.client
 import http.server
 import json

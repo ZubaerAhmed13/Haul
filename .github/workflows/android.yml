@@ -25,7 +25,7 @@ jobs:
       - name: Fetch the building blocks
         run: cd android && for wait in 0 60 180 300; do sleep $wait; gradle --no-daemon -q :app:dependencies > /dev/null && exit 0; done; exit 1
       - name: Build for the pretend phone
-        run: cd android && HAUL_ABIS=x86_64 gradle --no-daemon -q :app:assembleDebug && mv app/build/outputs/apk/debug/app-debug.apk /tmp/test.apk && ls -la /tmp/test.apk
+        run: cd android && HAUL_ABIS=x86_64 gradle --no-daemon -q :app:assembleDebug && mv app/build/outputs/apk/debug/app-debug.apk /tmp/test.apk && HAUL_VERSION=99.0.0 HAUL_ABIS=x86_64 gradle --no-daemon -q :app:assembleDebug && mv app/build/outputs/apk/debug/app-debug.apk /tmp/next.apk && ls -la /tmp/*.apk
       - name: Build for real phones
         run: cd android && gradle --no-daemon -q :app:assembleRelease && ls -la app/build/outputs/apk/release
       - name: Prepare the pretend phone
@@ -43,4 +43,4 @@ jobs:
           ram-size: 4096M
           disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: python3 tests/android_phone.py /tmp/test.apk shots
+          script: python3 tests/android_phone.py /tmp/test.apk shots /tmp/next.apk

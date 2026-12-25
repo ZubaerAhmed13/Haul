@@ -79,7 +79,7 @@ class DownloadService : Service() {
                     show(b, running.length(), waiting)
                 }
             } else idle++
-            if (idle > 4) break
+            if (idle > 3) break
             try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
         }
         hold(false)

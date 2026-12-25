@@ -1,6 +1,6 @@
 """Uses the real app on a pretend phone (Android emulator) the way a person would.
 
-Usage: python3 tests/android_phone.py <debug apk> <folder for pictures>     needs adb, ffmpeg, Pillow, websocket-client"""
+Usage: python3 tests/android_phone.py <debug apk> <folder for pictures> [<newer debug apk>]     needs adb, ffmpeg, Pillow, websocket-client"""
 import base64
 import hashlib
 import io
@@ -288,7 +288,7 @@ try:
     sh('cmd statusbar collapse')
     j = wait(i, 200)
     check('and finishes there, undamaged', same(j, 'huge.bin'), j)
-    time.sleep(4)
+    time.sleep(9)
     note = sh('dumpsys notification --noredact')
     check('tells you when it is done', 'Download finished' in note)
     check('and stops using the battery', 'isForeground=true' not in sh(f'dumpsys activity services {PKG}') and 'haul:downloads' not in sh('dumpsys power | grep -i "wake_lock.*haul"', ok=False))
@@ -372,17 +372,27 @@ try:
     window("document.getElementById('b-browse').click()")
     time.sleep(8)
     check('nothing goes around the VPN, not even from the browser', not seen, seen)
-    sh('input keyevent BACK')
     l = add(B + '/huge.bin?slowvpn')
     time.sleep(3)
     sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn off')
     time.sleep(8)
     check('when the VPN drops everything stops', api('state')['vpn'] is False and not seen and job(l)['status'] in ('queued', 'waiting', 'error'), (seen, job(l)))
+    check('the browser says why it is closed', any('Connect your VPN' in (n.get('text') or '') for n in screen()))
+    shot('9b-dropped')
+    sh('input keyevent BACK')
+    time.sleep(2)
     for x in (k, l):
         api('job', {'id': x, 'action': 'pause'})
     window("api('settings', {vpn_only: false, forget: false})")
     api('job', {'id': l, 'action': 'remove'})
     api('job', {'id': k, 'action': 'resume'})
+    window("document.getElementById('b-browse').click()")
+    time.sleep(5)
+    check('the browser opens again with its page', window('location.pathname', '/page') == '/page')
+    sh('input keyevent BACK')
+    time.sleep(1)
+    sh('input keyevent BACK')
+    time.sleep(1)
     j = wait(k)
     check('goes on when you allow it', j['status'] == 'done', j)
     files = sh(f'run-as {PKG} ls -la no_backup/haul')
@@ -419,6 +429,30 @@ try:
     check('looks for a new download engine', 'newest' in e['message'] or 'Updated' in e['message'], e)
     print('--', before, e)
 
+    if len(sys.argv) > 3:
+        print('-- a new Haul')
+        api('settings', {'forget': False, 'folder': '/storage/emulated/0/Documents/Haul test'})
+        adb('push', sys.argv[3], '/data/local/tmp/next.apk')
+        sh(f'chmod 644 /data/local/tmp/next.apk; run-as {PKG} cp /data/local/tmp/next.apk no_backup/haul/next.apk; cmd appops set {PKG} REQUEST_INSTALL_PACKAGES allow')
+        kept = len(api('state')['jobs'])
+        sh(f'am start -n {WINDOW}')
+        window(f"native.postMessage({{action: 'install', path: '/data/user/0/{PKG}/no_backup/haul/next.apk'}})")
+        time.sleep(6)
+        shot('8b-update')
+        check('Android asks before installing', tap('^(Update|Install)[|]'))
+        for _ in range(40):
+            time.sleep(2)
+            if 'versionName=99.0.0' in sh(f'dumpsys package {PKG}'):
+                break
+        check('the new version is installed', 'versionName=99.0.0' in sh(f'dumpsys package {PKG}'))
+        time.sleep(3)
+        sh(f'am start -W -n {WINDOW}')
+        check('it starts', connect())
+        s = api('state')
+        check('and your list and settings are still there', len(s['jobs']) == kept and 'Haul test' in s['settings']['folder'], (kept, len(s['jobs']), s['settings']['folder']))
+        j = wait(add(B + '/clip.mp4?after'))
+        check('and it downloads, into the folder you chose', same(j, 'clip.mp4') and 'Documents/Haul test' in j['path'], j)
+        time.sleep(3)
     print('-- real websites (only for information, they often refuse computers like this one)')
     for name, url in {'YouTube': 'https://www.youtube.com/watch?v=jNQXAC9IVRw', 'Vimeo': 'https://vimeo.com/76979871', 'archive.org': 'https://archive.org/details/Rapid_Reader_1972',
                       'Wikimedia': 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a9/Example.jpg/640px-Example.jpg'}.items():

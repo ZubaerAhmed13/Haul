@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val haul = rootDir.resolve("../app/VERSION").readText().trim()
+val haul = System.getenv("HAUL_VERSION") ?: rootDir.resolve("../app/VERSION").readText().trim()
 val (major, minor, patch) = haul.split(".").map(String::toInt)
 
 android {

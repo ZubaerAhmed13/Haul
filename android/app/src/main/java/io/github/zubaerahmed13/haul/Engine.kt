@@ -59,7 +59,32 @@ object Engine {
         private set
     /** "Only through my VPN" or Tor is on, so Haul's own browser needs a real VPN. */
     @Volatile var needVpn = false
+        private set
     val browserAllowed get() = !needVpn || vpn != null
+    private var tied: Network? = null
+
+    fun setNeedVpn(on: Boolean) {
+        needVpn = on
+        prefs().edit().putBoolean("need_vpn", on).apply()
+        tie()
+        tell()
+    }
+
+    /** Lets Android itself tie the browser to the VPN. When the VPN drops, its connections are dead at once
+     *  and new ones fail, until every page is closed. Only then the app gets its normal connection back,
+     *  which it needs to talk to its own engine. */
+    private fun tie() = main.post {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val net = if (needVpn && vpn != null) cm.activeNetwork else null
+        if (net == tied) return@post
+        if (net != null || !needVpn) {
+            cm.bindProcessToNetwork(net)
+            tied = net
+        } else {
+            BrowserActivity.current?.applyNetwork()
+            main.postDelayed({ if (vpn == null) { cm.bindProcessToNetwork(null); tied = null } }, 800)
+        }
+    }
 
     fun begin(context: Context) {
         app = context.applicationContext
@@ -245,6 +270,7 @@ object Engine {
             val part = File(data, "tunnel.part")
             part.writeText(now ?: "")
             part.renameTo(file)
+            tie()
             tell()
         }
         Unit

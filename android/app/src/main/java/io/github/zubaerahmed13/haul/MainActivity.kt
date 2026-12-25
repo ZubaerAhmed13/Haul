@@ -242,9 +242,7 @@ class MainActivity : Activity() {
             "signout" -> Cookies.forget { js("refresh()"); say("Signed out everywhere") }
             "vpn" -> try { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) } catch (_: ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
             "net" -> {
-                Engine.needVpn = m.getBoolean("need")
-                Engine.prefs().edit().putBoolean("need_vpn", Engine.needVpn).apply()
-                BrowserActivity.current?.applyNetwork()
+                Engine.setNeedVpn(m.getBoolean("need"))
             }
             "work" -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)

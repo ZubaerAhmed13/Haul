@@ -27,6 +27,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.ServiceWorkerController
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -91,6 +92,7 @@ class BrowserActivity : Activity() {
     private var fullEnd: WebChromeClient.CustomViewCallback? = null
     private var upload: ValueCallback<Array<Uri>>? = null
     private var signin = ""
+    private var shut = false
     private val ads by lazy { assets.open("ads.txt").bufferedReader().readLines().filter { it.isNotBlank() }.toHashSet() }
     @Volatile private var blockAds = true
     private val watcher: () -> Unit = { applyNetwork() }
@@ -114,7 +116,7 @@ class BrowserActivity : Activity() {
             background = GradientDrawable().apply { setColor(0xFF24528C.toInt()); cornerRadius = dp(20).toFloat() }
             setPadding(dp(16), 0, dp(16), 0)
             setOnEditorActionListener { _, _, _ -> go(text.toString()); true }
-            setOnFocusChangeListener { _, on -> setText(if (on) tab.url else short(tab.url)) }
+            setOnFocusChangeListener { _, on -> if (!shut) setText(if (on) tab.url else short(tab.url)) }
         }
         count = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -172,9 +174,10 @@ class BrowserActivity : Activity() {
             addView(page, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
         Engine.watchers.add(watcher)
-        wake()
-        start(intent)
+        shut = !Engine.browserAllowed
+        if (!shut) wake()
         applyNetwork()
+        start(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -184,6 +187,7 @@ class BrowserActivity : Activity() {
 
     private fun start(i: Intent?) {
         signin = i?.getStringExtra("signin") ?: ""
+        if (shut) return
         if (signin.isNotEmpty()) open("https://www.$signin/") else i?.getStringExtra("url")?.let { load(it) }
         paint()
     }
@@ -248,6 +252,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun sleep() {
+        if (shut) return
         val real = tabs.filter { it.url.startsWith("http") }
         Engine.prefs().edit().putString("tabs", JSONArray(real.map { JSONObject().put("url", it.url).put("title", it.title) }).toString())
             .putInt("tab", maxOf(0, real.indexOf(tab))).apply()
@@ -272,6 +277,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun showTabs() {
+        if (shut) return
         val names = tabs.map { (if (it === tab) "● " else "") + it.title.ifBlank { short(it.url) } } + "New tab"
         AlertDialog.Builder(this).setTitle("Tabs").setItems(names.toTypedArray()) { _, i -> if (i == tabs.size) open(null) else show(tabs[i]) }
             .setNeutralButton("Close this tab") { _, _ -> close(tab) }
@@ -299,6 +305,7 @@ class BrowserActivity : Activity() {
     private fun short(url: String) = Uri.parse(url).host?.removePrefix("www.") ?: ""
 
     private fun go(text: String) {
+        if (shut) return
         val t = text.trim()
         if (t.isEmpty()) return
         val url = when {
@@ -319,17 +326,29 @@ class BrowserActivity : Activity() {
         paint()
     }
 
+    /** Without the VPN that you asked for, no page may stay alive: even a stopped page can load something again. */
     fun applyNetwork() = runOnUiThread {
         val ok = Engine.browserAllowed
-        for (t in tabs) {
-            t.web.settings.blockNetworkLoads = !ok
-            if (!ok) t.web.stopLoading()
+        ServiceWorkerController.getInstance().serviceWorkerWebSettings.blockNetworkLoads = !ok
+        if (!ok && !shut) {
+            sleep()
+            shut = true
+            endFull()
+            holder.removeAllViews()
+            tabs.forEach { it.web.destroy() }
+            tabs.clear()
+            progress.visibility = View.GONE
+            grab.visibility = View.GONE
+            address.setText("")
+        } else if (ok && shut) {
+            shut = false
+            wake()
         }
         blocked.visibility = if (ok) View.GONE else View.VISIBLE
     }
 
     private fun paint() {
-        if (!::tab.isInitialized) return
+        if (!::tab.isInitialized || shut) return
         if (!address.hasFocus()) address.setText(short(tab.url))
         count.text = tabs.size.toString()
         val known = KNOWN.containsMatchIn(Uri.parse(tab.url).host ?: "")
@@ -500,7 +519,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun leave() {
-        if (signin.isEmpty()) return back(false)
+        if (signin.isEmpty() || shut) return leaveQuietly()
         CookieManager.getInstance().flush()
         Cookies.use(signin)
         back(true)
@@ -524,6 +543,7 @@ class BrowserActivity : Activity() {
     // menu, bookmarks, history
 
     private fun menu(at: View) {
+        if (shut) return
         PopupMenu(this, at).apply {
             val add = { text: String, then: () -> Unit -> menu.add(text).setOnMenuItemClickListener { then(); true } }
             add("New tab") { open(null) }
@@ -592,6 +612,7 @@ class BrowserActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            shut -> leaveQuietly()
             full != null -> endFull()
             tab.web.canGoBack() -> tab.web.goBack()
             tabs.size > 1 -> close(tab)
@@ -610,8 +631,8 @@ class BrowserActivity : Activity() {
         }
     }
 
-    override fun onPause() { sleep(); tab.web.onPause(); super.onPause() }
-    override fun onResume() { super.onResume(); tab.web.onResume(); applyNetwork() }
+    override fun onPause() { sleep(); if (!shut) tab.web.onPause(); super.onPause() }
+    override fun onResume() { super.onResume(); if (!shut) tab.web.onResume(); applyNetwork() }
 
     override fun onDestroy() {
         Engine.watchers.remove(watcher)
