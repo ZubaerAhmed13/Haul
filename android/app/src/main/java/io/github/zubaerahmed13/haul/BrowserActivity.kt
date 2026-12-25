@@ -65,6 +65,8 @@ class BrowserActivity : Activity() {
         private val KNOWN = Regex("""(^|\.)(youtube\.com|youtu\.be|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|vimeo\.com|dailymotion\.com|reddit\.com|twitch\.tv|soundcloud\.com|pinterest\.com)$""")
         // Video calls in a page could tell your real address in spite of a VPN. A browser for downloading does not need them.
         private const val NO_CALLS = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
+        // What the page itself knows. Android plays a video that it still remembers without announcing it again.
+        private const val ASK = "JSON.stringify([...document.querySelectorAll('video,audio')].map(m => ['m', m.currentSrc || m.src]).concat(performance.getEntriesByType('resource').map(r => ['r', r.name])).filter(x => /^https?:/.test(x[1]) && x[1].length < 6000).slice(-800))"
         fun kindOf(url: Uri) = MEDIA.find(url.path ?: "")?.groupValues?.get(1)?.lowercase()
         fun isPiece(url: Uri) = PIECE.containsMatchIn(url.path ?: "")
     }
@@ -162,7 +164,7 @@ class BrowserActivity : Activity() {
             elevation = dp(6).toFloat()
             stateListAnimator = null
             background = RippleDrawable(ColorStateList.valueOf(0x33000000), GradientDrawable().apply { setColor(getColor(R.color.buoy)); cornerRadius = dp(18).toFloat() }, null)
-            setOnClickListener { if (signin.isNotEmpty()) leave() else showFound() }
+            setOnClickListener { if (signin.isNotEmpty()) leave() else askPage(tab) { if (!isFinishing) showFound() } }
         }
         val page = FrameLayout(this).apply {
             addView(holder, MATCH_PARENT, MATCH_PARENT)
@@ -359,6 +361,29 @@ class BrowserActivity : Activity() {
         grab.visibility = if (signin.isNotEmpty() || n > 0 || known) View.VISIBLE else View.GONE
     }
 
+    private fun note(t: Tab, u: Uri, kind: String, ref: String) {
+        if (isPiece(u) || u.toString().length >= 6000) return
+        val key = "${u.scheme}://${u.authority}${u.path}"
+        synchronized(t.found) { if (t.found.size < 60 && key !in t.found) t.found[key] = Found(u.toString(), kind, ref) }
+        holder.post { if (t === tab) paint() }
+    }
+
+    private fun askPage(t: Tab, then: () -> Unit = {}) {
+        if (shut || t !in tabs) return
+        val page = t.url
+        t.web.evaluateJavascript(ASK) { answer ->
+            if (t.url == page && t in tabs) try {
+                val all = JSONArray(JSONArray("[$answer]").getString(0))
+                for (i in 0 until all.length()) {
+                    val u = Uri.parse(all.getJSONArray(i).getString(1))
+                    val kind = kindOf(u) ?: if (all.getJSONArray(i).getString(0) == "m") "video" else continue
+                    note(t, u, kind, page)
+                }
+            } catch (_: Exception) {}
+            then()
+        }
+    }
+
     private inner class Client(val t: Tab) : WebViewClient() {
         private val empty get() = WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
@@ -374,12 +399,8 @@ class BrowserActivity : Activity() {
             if (blockAds && !request.isForMainFrame && isAd(u.host ?: "")) return empty
             val kind = kindOf(u)
             val streamed = request.requestHeaders.keys.any { it.equals("Range", true) }
-            if (!request.isForMainFrame && !isPiece(u) && (kind != null || streamed) && u.toString().length < 6000) {
-                val key = "${u.scheme}://${u.authority}${u.path}"
-                val ref = request.requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: t.url
-                synchronized(t.found) { if (t.found.size < 60 && key !in t.found) t.found[key] = Found(u.toString(), kind ?: "video", ref) }
-                view.post { if (t === tab) paint() }
-            }
+            if (!request.isForMainFrame && (kind != null || streamed))
+                note(t, u, kind ?: "video", request.requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: t.url)
             return null
         }
 
@@ -415,7 +436,11 @@ class BrowserActivity : Activity() {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (url.startsWith("http")) remember(view.title ?: "", url)
+            if (url.startsWith("http")) {
+                remember(view.title ?: "", url)
+                askPage(t)
+                view.postDelayed({ askPage(t) }, 2000)
+            }
             if (signin.isNotEmpty()) CookieManager.getInstance().flush()
         }
 
