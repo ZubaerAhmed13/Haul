@@ -89,20 +89,50 @@ jobs:
         run: '$py = "$env:HAUL_DIR\python\python.exe"; & $py -B tests\test_archive.py; if ($LASTEXITCODE) { exit 1 }; & $py -B tests\test_vault.py; if ($LASTEXITCODE) { exit 1 }; python tests\test_security.py $py "$env:HAUL_DIR\app\app.py"'
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*.exe, compression-level: 0}
-  release:
+  android:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    env: {ANDROID_KEY_PASSWORD: '${{ secrets.ANDROID_KEY_PASSWORD }}'}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Is the signing password there?
+        run: test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::Add the secret ANDROID_KEY_PASSWORD in the settings of this repository, then run this job again."; exit 1; }
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.11.1'}
+      - run: android/pack.sh
+      - name: Build and sign
+        run: |
+          cd android
+          for wait in 0 60 180 300; do sleep $wait; gradle --no-daemon -q :app:dependencies > /dev/null && break; done
+          gradle --no-daemon -q :app:assembleRelease
+          mkdir -p ../dist && cp app/build/outputs/apk/release/app-release.apk ../dist/Haul-Android.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs ../dist/Haul-Android.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: android, path: dist/Haul-Android.apk, if-no-files-found: error}
+  release:
+    # Publishes what is ready, also when GitHub has no free Mac. Running the missing part again adds its files.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [mac, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
-        with: {path: files, pattern: '{mac,windows}', merge-multiple: true}
+        with: {path: ready, pattern: '{mac,windows,android}'}
       - name: Publish
-        env: {GH_TOKEN: '${{ github.token }}'}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC: ${{ needs.mac.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          ANDROID: ${{ needs.android.result }}
         run: |
           test "v$(cat app/VERSION)" = "$GITHUB_REF_NAME"
+          mkdir files
+          for part in "mac $MAC" "windows $WINDOWS" "android $ANDROID"; do set -- $part; if [ "$2" = success ]; then cp ready/$1/* files/; fi; done
+          ls files; test -n "$(ls files)"
           (cd files && sha256sum *) > SHA256SUMS.txt
           title="Haul $(cat app/VERSION)"
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$title" --notes ""
