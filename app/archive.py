@@ -72,7 +72,7 @@ def unpack_zip(path, target):
         # Links come last, so nothing can be written through one.
         for out, goal in links:
             end = os.path.normpath(os.path.join(os.path.dirname(os.path.relpath(out, target)), goal))
-            if os.path.isabs(goal) or end.startswith('..'):
+            if goal.startswith(('/', '\\')) or os.path.isabs(goal) or end.startswith('..'):
                 raise Problem('This archive tries to write outside its folder, so Haul did not unpack it.')
             if not IS_WIN and not out.exists():
                 out.symlink_to(goal)
