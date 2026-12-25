@@ -237,6 +237,7 @@ class MainActivity : Activity() {
             "folder" -> try {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER)
             } catch (_: ActivityNotFoundException) { say("This phone has no folder picker.") }
+            "peek" -> { val id = m.getString("id"); Peek.open(this, m.getString("url")) { js("haulPeeked(${JSONObject.quote(id)}, ${if (it == null) "null" else JSONObject.quote(it)})") } }
             "browse" -> startActivityForResult(Intent(this, BrowserActivity::class.java), BROWSE)
             "signin" -> startActivityForResult(Intent(this, BrowserActivity::class.java).putExtra("signin", m.getString("site")), BROWSE)
             "signout" -> Cookies.forget { js("refresh()"); say("Signed out everywhere") }

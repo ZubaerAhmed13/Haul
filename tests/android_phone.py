@@ -79,6 +79,10 @@ class Web(BaseHTTPRequestHandler):
         seen.append((path, dict(self.headers)))
         pages = {'page': '<title>Test page</title><h1>A page with a video</h1><audio src="/song.m4a" controls preload="auto"></audio><br><a href="/file" style="font-size:40px">GET THE FILE</a>'
                          '<script>document.cookie="member=yes";fetch("/live.m3u8");var i=new Image;i.src="http://ads.doubleclick.net:8099/ad.png";document.title="Calls: "+typeof RTCPeerConnection</script>'}
+        if path == 'p/HaulTest1x9':  # looks like an Instagram post
+            film = [{'type': 101, 'width': w, 'height': h, 'url': f'{B}/clip.mp4?{h}'} for w, h in ((720, 1280), (360, 640))]
+            post = {'pk': '1', 'caption': {'text': 'A day at sea'}, 'user': {'username': 'someone'}, 'video_versions': film, 'has_audio': True, 'video_duration': 6.0}
+            pages[path] = '<title>Post</title><script type="application/json">' + json.dumps({'a': [{'xig_polaris_media': {'code': 'HaulTest1x9', 'if_not_gated_logged_out': post}}]}) + '</script>'
         if path in pages:
             return self.give(pages[path].encode(), 'text/html')
         if path == 'file':
@@ -312,6 +316,20 @@ try:
     time.sleep(1)
     check('back closes the sheet', window("document.querySelector('dialog[open]') === null") is True)
 
+    print('-- an Instagram post that the engine does not get')
+    sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es instagram {B}')
+    window("document.getElementById('links').value = 'https://www.instagram.com/reel/HaulTest1x9/'; look()")
+    words = ''
+    for _ in range(60):
+        words = str(window("document.getElementById('panel').innerText"))
+        if 'More options' in words or 'Sign in' in words:
+            break
+        time.sleep(1)
+    check('Haul opens the post in its own browser and offers its versions', 'A day at sea' in words and '1280p' in words and '640p' in words, words)
+    check('and leaves nothing open', 'no such page' not in str(window('1')) and not any('HaulTest1x9' in p['url'] for p in json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=10))))
+    shot('4b-instagram')
+    window("document.getElementById('links').value = ''; document.getElementById('panel').hidden = true")
+
     print('-- the browser')
     seen.clear()
     window("document.getElementById('b-browse').click()")
@@ -352,7 +370,10 @@ try:
     check('the found stream downloads', j['status'] == 'done' and j['url'].endswith('live.m3u8'), j)
     last = [h for p, h in seen if p == 'live.m3u8'][-1]
     check('with the page as its origin and your sign-in', last.get('Referer', '').endswith('/page') and 'member=yes' in last.get('Cookie', ''), last)
-    check('leaving the browser', tap('Back to your downloads'))
+    check('the menu', tap('[|]More$'))
+    time.sleep(1)
+    shot('8b-menu')
+    check('leaving the browser', tap('^Downloads[|]'))
     time.sleep(2)
     window("document.getElementById('b-browse').click()")
     time.sleep(5)
@@ -365,7 +386,7 @@ try:
     check('is caught and downloaded', j['status'] == 'done' and 'report' in j['title'] and same(j, 'big.bin'), j)
 
     def private(path):
-        ok = tap('^[|]More$') and tap('New private tab')
+        ok = tap('[|]More$') and tap('^New private tab')
         time.sleep(2)
         ok = ok and tap('Search or enter an address')
         sh(f"input text '{B}/{path}'")
@@ -379,19 +400,40 @@ try:
     check('the site does not know you there', head and 'member' not in head.get('Cookie', ''), head)
     kept = sh(f'run-as {PKG} cat shared_prefs/{sh(f"run-as {PKG} ls shared_prefs").split()[0]}')
     shot('8b-private')
-    check('find in the page', tap('^[|]More$') and tap('Find in this page') and tap('^Close[|]'))
-    check('the list of tabs', tap('^[|]Tabs$'))
+    check('find in the page', tap('[|]More$') and tap('^Find in this page') and tap('Close the search'))
+    check('the cards of the private tabs', tap('[|]Tabs$'))
     time.sleep(1)
-    shot('8c-tabs')
-    both = [x.get('text') for x in screen()]
-    check('shows both, one of them private', any((x or '').endswith('10.0.2.2') and 'Private' in x for x in both) and sum('10.0.2.2' in (x or '') for x in both) >= 2, both)
+    shot('8c-private-tabs')
+    names = lambda: [x.get('content-desc') or '' for x in screen()]
+    hidden = names()
+    check('the cards of the other tabs', tap('Your tabs'))
+    time.sleep(1)
+    shot('8d-tabs')
+    shown = names()
+    check('private tabs stand on their own', any(x.endswith(', private tab') for x in hidden) and not any(x.endswith(', tab') for x in hidden) and any(x.endswith(', tab') for x in shown) and not any(x.endswith(', private tab') for x in shown), (hidden, shown))
     sh('input keyevent BACK')
     time.sleep(1)
-    check('leaving it', tap('Back to your downloads'))
+    check('the address bar moves to the bottom', tap('[|]More$') and tap('^Address bar at the bottom'))
+    time.sleep(1)
+    more = [int(re.findall(r'\d+', x.get('bounds'))[1]) for x in screen() if x.get('content-desc') == 'More']
+    tall = int(re.findall(r'x(\d+)', sh('wm size'))[-1])
+    shot('8e-bottom')
+    check('really', more and more[0] > tall * 0.7, (more, tall))
+    check('and back up', tap('[|]More$') and tap('^Address bar at the bottom'))
+    time.sleep(1)
+    check('the start page', tap('[|]Home$'))
+    time.sleep(3)
+    shot('8f-home')
+    check('leaving it', tap('[|]More$') and tap('^Downloads[|]'))
     time.sleep(2)
     window("document.getElementById('b-browse').click()")
     time.sleep(4)
-    check('and it is gone', not any('Private' in (x.get('text') or '') for x in screen()) and tap('Back to your downloads'))
+    check('the private tab is gone', tap('[|]Tabs$') and tap('Private tabs'))
+    time.sleep(1)
+    check('really gone', not any(x.endswith(', private tab') for x in names()), names())
+    sh('input keyevent BACK')
+    time.sleep(1)
+    check('back to the list', tap('[|]More$') and tap('^Downloads[|]'))
     time.sleep(2)
 
     print('-- privacy')

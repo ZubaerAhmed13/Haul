@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="top">#DCE6F2</color><color name="pill">#FFFFFF</color><color name="card">#FFFFFF</color><color name="line">#BCCBDC</color>
     <color name="ground">#E6EDF5</color><color name="ink">#0F2A4D</color><color name="deck">#FFFFFF</color><color name="soft">#4A617F</color>
     <color name="bar">#123A6B</color><color name="buoy">#FF6F91</color><color name="buoy_ink">#30081A</color>
     <style name="Haul" parent="@android:style/Theme.Material.Light.NoActionBar">

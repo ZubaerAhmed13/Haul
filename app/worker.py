@@ -648,6 +648,40 @@ def find_other_media(spec, ydl, error):
     raise error
 
 
+def read_post(spec):
+    """An Instagram post that Haul's browser has already opened: yt-dlp gets its content instead of asking for it."""
+    if not spec.get('page'):
+        return
+    from yt_dlp.extractor.instagram import InstagramIE
+    post = json.loads(spec['page'])
+
+    def known(self, url):
+        info = self._extract_product(post, video_id=self._match_id(url), get_comments=False)
+        if info.get('_type') != 'playlist' and not info.get('formats'):
+            self.raise_no_formats('There is no video in this post', expected=True)
+        return info
+    InstagramIE._real_initialize = lambda self: None
+    InstagramIE._real_extract = known
+
+
+def pictures_of_post(spec, make_name):
+    """The files of such a post, in the form that the picture engine uses."""
+    from yt_dlp.utils import url_or_none
+    post, items = json.loads(spec['page']), []
+    by, text = str((post.get('user') or {}).get('username') or ''), str((post.get('caption') or {}).get('text') or '').strip()
+    size = lambda f: (f.get('width') or 0) * (f.get('height') or 0)
+    for n, m in enumerate(post.get('carousel_media') or [post], 1):
+        video = [f for f in m.get('video_versions') or [] if url_or_none(f.get('url'))]
+        files = video or [f for f in (m.get('image_versions2') or {}).get('candidates') or [] if url_or_none(f.get('url'))]
+        if files:
+            url = max(files, key=size)['url']
+            ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower()
+            ext = ext if re.fullmatch(r'\.(jpe?g|png|webp|heic|mp4)', ext) else '.mp4' if video else '.jpg'
+            items.append({'name': make_name(f'{by} {post.get("code") or ""} {n}'.strip()[:90]) + ext, 'url': url, 'video': bool(video),
+                          'headers': {'Referer': 'https://www.instagram.com/'}, 'by': by, 'text': text.split('\n')[0][:100]})
+    return items
+
+
 def is_photo_link(url):
     """Posts that can mix photos and videos, where yt-dlp would leave out the photos."""
     return bool(re.match(r'https?://(www\.)?instagram\.com/([\w.]+/)?p/', url))
@@ -658,7 +692,7 @@ def mixed_post(spec):
     if not is_photo_link(spec['url']) or spec['opts'].get('mode') == 'audio':
         return []
     try:
-        items = use_picture_engine(spec).post(spec['url'], clean_name)
+        items = pictures_of_post(spec, clean_name) if spec.get('page') else use_picture_engine(spec).post(spec['url'], clean_name)
     except Exception as e:
         print('Picture engine:', repr(e), file=sys.stderr)
         return []
@@ -792,6 +826,7 @@ def download_profile(spec, ydl):
 def probe(spec):
     yt_dlp = load_ytdlp()
     url = spec['url']
+    read_post(spec)
     opts = {**base_opts(spec), 'extract_flat': 'in_playlist', 'skip_download': True, 'playlistend': 1000}
     with yt_dlp.YoutubeDL(opts) as ydl:
         profile = use_picture_engine(spec).profile_of(url)
@@ -1126,6 +1161,7 @@ def download(spec):
     if spec['url'].startswith('magnet:') or spec.get('torrent'):
         return download_torrent(spec)
     yt_dlp = load_ytdlp()
+    read_post(spec)
     audio = spec['opts'].get('mode') == 'audio'
     if not spec.get('item') and not audio:
         profile = use_picture_engine(spec).profile_of(spec['url'])
@@ -1260,6 +1296,8 @@ ERRORS = [
      "Haul can't write to the download folder. Choose another one in Settings."),
     ('changed', r'has changed', 'The file on the server changed. Start again to get the new version.'),
     ('refused', r'HTTP Error (401|403)', 'The server refused the download. The link may have expired: copy it again and use “Change link”.'),
+    # Without a sign-in Instagram answers the engine like this, no matter how long you wait.
+    ('login', r'\[instagram[^\]]*\].*(HTTP Error (429|401|403)|Too Many Requests)', 'Instagram did not show this without a sign-in.'),
     ('busy', r'HTTP Error (429|5\d\d)|Too Many Requests', 'The site is busy or wants a break. Try again in a few minutes.'),
     ('network', r'timed? ?out|connection|resolve|getaddrinfo|network|unreachable|SSL|closed early|IncompleteRead',
      'The connection failed. Check your internet connection.'),

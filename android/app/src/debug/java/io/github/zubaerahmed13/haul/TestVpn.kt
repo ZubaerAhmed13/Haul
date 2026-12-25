@@ -20,6 +20,7 @@ class TestVpn : VpnService() {
 class TestSwitch : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val what = intent.getStringExtra("vpn")
+        intent.getStringExtra("instagram")?.let { Peek.stand = it; return }
         if (what == "pretend" || what == "honest") {
             Engine.pretendVpn = what == "pretend"
             Engine.lookAtNetwork()

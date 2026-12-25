@@ -444,8 +444,10 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
     private var shown: Tab?
     private var secretStore: WKWebsiteDataStore?
     private var rules: WKContentRuleList?
-    private var ads = true, top: CGFloat = 88, right: CGFloat = 0, popups = 0
+    private var ads = true, top: CGFloat = 88, right: CGFloat = 0, left: CGFloat = 0, popups = 0
+    private var pressedAt: NSEvent?, presses: Any?
     private var keys: Any?
+    private let testing = ProcessInfo.processInfo.environment["HAUL_TEST_SCRIPT"] != nil
 
     init(app: URL, address: String, key: String, gate: Int, gateKey: String, gone: @escaping () -> Void) {
         (self.address, self.gate, self.gateKey, self.gone) = (address, gate, gateKey, gone)
@@ -455,15 +457,21 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         config.applicationNameForUserAgent = Self.agent
         shell = WKWebView(frame: .zero, configuration: config)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 800),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         config.userContentController.add(self, name: "chrome")
         shell.navigationDelegate = self
         frame.addSubview(shell)
         frame.arrange = { [weak self] in self?.arrange() }
         window.title = "Haul"
+        window.titlebarAppearsTransparent = true  // the tabs are up there
+        window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 780, height: 500)
+        presses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            if event.window === self?.window { self?.pressedAt = event }
+            return event
+        }
         window.contentView = frame
         window.delegate = self
         window.center()
@@ -492,7 +500,8 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
 
     func windowWillClose(_ note: Notification) {
         if let keys = keys { NSEvent.removeMonitor(keys) }
-        keys = nil
+        if let presses = presses { NSEvent.removeMonitor(presses) }
+        (keys, presses) = (nil, nil)
         tabs.forEach { drop($0) }
         shell.configuration.userContentController.removeAllScriptMessageHandlers()
         shell.stopLoading()
@@ -507,8 +516,23 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
 
     private func arrange() {
         shell.frame = frame.bounds
-        shown?.web.frame = NSRect(x: 0, y: top, width: max(50, frame.bounds.width - right), height: max(50, frame.bounds.height - top))
+        shown?.web.frame = NSRect(x: left, y: top, width: max(50, frame.bounds.width - left - right), height: max(50, frame.bounds.height - top))
+        lights()
     }
+
+    /// The three round buttons sit in the middle of the row with the tabs.
+    private func lights() {
+        guard !window.styleMask.contains(.fullScreen), let close = window.standardWindowButton(.closeButton), let row = close.superview, let box = row.superview else { return }
+        let height: CGFloat = 42
+        box.frame = NSRect(x: 0, y: window.frame.height - height, width: window.frame.width, height: height)
+        for (n, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+            guard let b = window.standardWindowButton(kind) else { continue }
+            b.setFrameOrigin(NSPoint(x: 18 + CGFloat(n) * 20, y: (height - b.frame.height) / 2))
+        }
+    }
+
+    func windowDidEnterFullScreen(_ note: Notification) { tell(["ev": "window", "full": true]) }
+    func windowDidExitFullScreen(_ note: Notification) { tell(["ev": "window", "full": false]); lights() }
 
     private func isWeb(_ url: URL?) -> Bool { ["http", "https"].contains(url?.scheme?.lowercased() ?? "") }
     private func tab(of web: WKWebView?) -> Tab? { tabs.first { $0.web === web } }
@@ -548,6 +572,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         case "zoom": t?.web.pageZoom = m["by"] as? Double ?? 1
         case "place":
             (top, right) = (CGFloat(m["top"] as? Double ?? 88), CGFloat(m["right"] as? Double ?? 0))
+            left = CGFloat(m["left"] as? Double ?? 0)
             shown = t
             for x in tabs { x.web.isHidden = x !== t }
             arrange()
@@ -565,6 +590,29 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
                 let mine = all.filter { ("." + $0.domain.drop { $0 == "." }).hasSuffix("." + site) }
                 self.tell(["ev": "cookies", "id": id, "list": mine.map { ["name": $0.name, "value": $0.value, "domain": $0.domain, "path": $0.path, "secure": $0.isSecure,
                                                                           "httpOnly": $0.isHTTPOnly, "until": Int($0.expiresDate?.timeIntervalSince1970 ?? 0)] as [String: Any] }])
+            }
+        case "forget":
+            guard let t = t, let site = m["site"] as? String, !site.isEmpty else { return }
+            let store = t.web.configuration.websiteDataStore, all = WKWebsiteDataStore.allWebsiteDataTypes()
+            store.httpCookieStore.getAllCookies { cookies in
+                for c in cookies where ("." + c.domain.drop { $0 == "." }).hasSuffix("." + site) { store.httpCookieStore.delete(c) }
+                store.fetchDataRecords(ofTypes: all) { records in store.removeData(ofTypes: all, for: records.filter { $0.displayName == site }) { t.web.reload() } }
+            }
+        case "window":
+            switch m["what"] as? String ?? "" {
+            case "drag": if let e = pressedAt, NSEvent.pressedMouseButtons & 1 == 1 { window.performDrag(with: e) }
+            case "zoom": window.performZoom(nil)
+            case "color": if let c = m["rgb"] as? [Double], c.count == 3 {
+                window.backgroundColor = NSColor(srgbRed: CGFloat(c[0] / 255), green: CGFloat(c[1] / 255), blue: CGFloat(c[2] / 255), alpha: 1)
+                window.appearance = NSAppearance(named: c[0] + c[1] + c[2] < 380 ? .darkAqua : .aqua)
+            }
+            case "press":  // only for the automatic test: a real click, to see that the title bar does not swallow it
+                guard testing, let x = m["x"] as? Double, let y = m["y"] as? Double else { return }
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: Double(frame.bounds.height) - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { window.sendEvent(e) }
+                }
+            default: break
             }
         case "ads": ads = m["on"] as? Bool ?? true; applyAds()
         case "clear": WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}

@@ -288,7 +288,7 @@ class Haul:
         self.browsers = installed_browsers()
         self.connected = read_json(DATA / 'browsers.json', {})
         for f in (DATA / 'signins').glob('*') if (DATA / 'signins').exists() else ():
-            if not any(j.get('cookies') == str(f) for j in self.jobs):
+            if not any(str(f) in (j.get('cookies'), j.get('page')) for j in self.jobs):
                 f.unlink(missing_ok=True)
         self.vpn = net.vpn_ip()
         self.tor = net.tor_port() if self.settings['tor'] else None
@@ -379,6 +379,12 @@ class Haul:
             return self.vault.load(path) if path.suffix == '.enc' else path.read_text(encoding='utf-8')
         except (vault.Locked, OSError, ValueError) as e:
             print('Sign-in:', e, file=sys.stderr)
+            return ''
+
+    def post_for(self, j):
+        try:
+            return self.vault.load(Path(j['page'])) if j.get('page') else ''
+        except (vault.Locked, OSError, ValueError):
             return ''
 
     @staticmethod
@@ -487,7 +493,7 @@ class Haul:
         return {'task': j.get('task') or 'download', 'path': j.get('path'), 'url': j['url'], 'item': j.get('item'), 'opts': j['opts'],
                 'torrent': j.get('torrent'), 'settings': {**self.settings, 'folder': j['folder'], 'proxy': self.proxy(j['id'])}, 'data': str(DATA),
                 'tmp': str(self.tmp(j)), 'ffmpeg': self.ffmpeg,
-                'kind': j['kind'], 'cookies': self.sign_in_for(j), **more}
+                'kind': j['kind'], 'cookies': self.sign_in_for(j), 'page': self.post_for(j), **more}
 
     # adding
     @staticmethod
@@ -506,11 +512,22 @@ class Haul:
         if url.lower().startswith('magnet:'):
             name = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get('dn', ['Torrent'])[0]
             return {'kind': 'torrent', 'title': name}
-        msg = self.ask({'task': 'probe', 'url': url, 'playlist': bool(playlist), 'opts': self.origin(it)}, 120,
+        msg = self.ask({'task': 'probe', 'url': url, 'playlist': bool(playlist), 'opts': self.origin(it), 'page': self.post_of(it)}, 120,
                        self.cookie_text(it['cookies']) if it.get('cookies') else None)
         if 'error' not in msg:
             msg['seen'] = any(j['url'] == url and j['status'] == 'done' for j in self.jobs)
         return msg
+
+    @staticmethod
+    def post_of(it):
+        """What Haul's own browser on Android has read in an open Instagram post, because Instagram refuses the engine there."""
+        text = it.get('page')
+        if not isinstance(text, str) or len(text) > 3_000_000 or not re.match(r'https://(www\.)?instagram\.com/', str(it.get('url'))):
+            return ''
+        try:
+            return text if isinstance(json.loads(text), dict) else ''
+        except ValueError:
+            return ''
 
     KNOWN = ('kind', 'title', 'by', 'duration', 'size', 'live', 'qualities', 'versions', 'langs', 'subs')
 
@@ -668,6 +685,14 @@ class Haul:
                 j['browser'] = True
             if it.get('cookies'):
                 j['cookies'] = self.keep_cookies(jid, it['cookies'])
+            if not browser and (post := self.post_of(it)):
+                path = DATA / 'signins' / f'{jid}.post.enc'
+                path.parent.mkdir(mode=0o700, exist_ok=True)
+                try:
+                    self.vault.save(path, post)
+                except vault.Locked as e:
+                    raise UserError(f'This post was not saved: {e}') from None
+                j['page'] = str(path)
             made.append(j)
         with self.lock:
             self.jobs = made + self.jobs
@@ -768,8 +793,9 @@ class Haul:
         except OSError:
             pass
         (DATA / 'logs' / f'{j["id"]}.log').unlink(missing_ok=True)
-        if path := j.pop('cookies', None):
-            Path(path).unlink(missing_ok=True)
+        for k in ('cookies', 'page'):
+            if path := j.pop(k, None):
+                Path(path).unlink(missing_ok=True)
 
     def failed(self, j, err):
         j['tries'] = j.get('tries', 0) + 1
@@ -1202,7 +1228,7 @@ class Haul:
             package, self.package = self.package, None
         s = self.settings
         with self.lock:
-            hide = ('tmp', 'torrent', 'front', 'force', 'cookies')
+            hide = ('tmp', 'torrent', 'front', 'force', 'cookies', 'page')
             jobs = [{k: v for k, v in j.items() if k not in hide} for j in self.jobs]
         try:
             free = shutil.disk_usage(next(p for p in (Path(s['folder']), *Path(s['folder']).parents) if p.exists())).free

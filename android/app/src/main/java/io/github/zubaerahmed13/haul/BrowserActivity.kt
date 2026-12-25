@@ -7,8 +7,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -47,8 +50,9 @@ import android.widget.Filter
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.PopupMenu
-import android.widget.ProgressBar
+import android.widget.CheckBox
+import android.widget.ImageView
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -72,7 +76,7 @@ class BrowserActivity : Activity() {
         private val PIECE = Regex("""(?:^|[/_.-])(?:seg|segment|chunk|frag|init)[\w-]*\.(?:mp4|m4a|webm)$|\.(?:ts|m4s|cmf[va]|aac|vtt)$""", RegexOption.IGNORE_CASE)
         private val KNOWN = Regex("""(^|\.)(youtube\.com|youtu\.be|instagram\.com|tiktok\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|vimeo\.com|dailymotion\.com|reddit\.com|twitch\.tv|soundcloud\.com|pinterest\.com)$""")
         // Video calls in a page could tell your real address in spite of a VPN. A browser for downloading does not need them.
-        private const val NO_CALLS = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
+        const val NO_CALLS = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
         // What the page itself knows. Android plays a video that it still remembers without announcing it again.
         private const val ASK = "JSON.stringify([...document.querySelectorAll('video,audio')].map(m => ['m', m.currentSrc || m.src]).concat(performance.getEntriesByType('resource').map(r => ['r', r.name])).filter(x => /^https?:/.test(x[1]) && x[1].length < 6000).slice(-800))"
         fun kindOf(url: Uri) = MEDIA.find(url.path ?: "")?.groupValues?.get(1)?.lowercase()
@@ -89,6 +93,9 @@ class BrowserActivity : Activity() {
         var desktop = false
         /** From the last time, loaded only when you open this tab. */
         var asleep = ""
+        /** For the overview of your tabs. Both only live in memory. */
+        var icon: Bitmap? = null
+        var look: Bitmap? = null
     }
 
     private val tabs = mutableListOf<Tab>()
@@ -102,8 +109,18 @@ class BrowserActivity : Activity() {
     private var sheetWeb: WebView? = null
     private lateinit var count: TextView
     private lateinit var grab: Button
-    private lateinit var progress: ProgressBar
+    private lateinit var progress: Line
     private lateinit var bar: LinearLayout
+    private lateinit var pill: LinearLayout
+    private lateinit var column: LinearLayout
+    private lateinit var root: FrameLayout
+    private lateinit var homeButton: ImageButton
+    private lateinit var siteButton: ImageButton
+    private lateinit var tools: List<View>
+    private lateinit var findField: EditText
+    /** Something that fills the whole window: your tabs, bookmarks or history. */
+    private var cover: View? = null
+    private var popup: PopupWindow? = null
     private lateinit var blocked: TextView
     private var full: View? = null
     private var fullEnd: WebChromeClient.CustomViewCallback? = null
@@ -116,6 +133,61 @@ class BrowserActivity : Activity() {
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
+    /** The colours: those of the phone, or always the dark ones for a private tab. */
+    private class Skin(val top: Int, val pill: Int, val card: Int, val ink: Int, val soft: Int, val line: Int, val accent: Int, val dark: Boolean)
+    private val night get() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private fun skin(secret: Boolean) = if (secret) Skin(0xFF1D1B2E.toInt(), 0xFF332F4D.toInt(), 0xFF2A2740.toInt(), 0xFFEFECFA.toInt(), 0xFFB7B0D1.toInt(), 0xFF443F63.toInt(), 0xFFB9A8FF.toInt(), true)
+        else Skin(getColor(R.color.top), getColor(R.color.pill), getColor(R.color.card), getColor(R.color.ink), getColor(R.color.soft), getColor(R.color.line), if (night) 0xFF7DB4F5.toInt() else 0xFF1C5FB0.toInt(), night)
+    private val skin get() = skin(!shut && ::tab.isInitialized && tab.secret)
+
+    /** How far a page has loaded: a round line in two parts. */
+    private inner class Line : View(this@BrowserActivity) {
+        var part = 100
+            set(n) { field = n; visibility = if (n < 100) VISIBLE else INVISIBLE; invalidate() }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(c: Canvas) {
+            val y = height / 2f
+            val x = width * part / 100f
+            paint.strokeWidth = height.toFloat()
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.color = getColor(R.color.buoy)
+            c.drawLine(y, y, maxOf(y, x - height * 1.5f), y, paint)
+            paint.color = skin.line
+            if (x + height * 1.5f < width) c.drawLine(x + height * 1.5f, y, width - y, y, paint)
+        }
+    }
+
+    private fun shape(color: Int, radius: Int, edge: Int = 0) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat(); if (edge != 0) setStroke(dp(3), edge) }
+    private fun touch(under: GradientDrawable?, radius: Int = 0) = RippleDrawable(ColorStateList.valueOf(0x33808CA0), under, if (under == null && radius > 0) shape(Color.WHITE, radius) else null)
+    private fun image(icon: Int, tint: Int, name: String, then: (View) -> Unit) = ImageButton(this).apply {
+        setImageResource(icon)
+        imageTintList = ColorStateList.valueOf(tint)
+        contentDescription = name
+        background = touch(null)
+        setPadding(0, 0, 0, 0)
+        setOnClickListener(then)
+    }
+    private fun text(words: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = words
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        ellipsize = TextUtils.TruncateAt.END
+        isSingleLine = true
+    }
+    private val hues = intArrayOf(0xFF1C5FB0.toInt(), 0xFFC92A57.toInt(), 0xFF0D7565.toInt(), 0xFF8A5A00.toInt(), 0xFF6B4BB8.toInt(), 0xFF2F6F2F.toInt())
+    /** The first letter of a site. Asking the site for its picture would tell it that you are looking at your list. */
+    private fun badge(name: String, icon: Bitmap? = null): View = if (icon != null) ImageView(this).apply { setImageBitmap(icon) } else TextView(this).apply {
+        text = (name.firstOrNull { it.isLetterOrDigit() } ?: '•').uppercase()
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        typeface = Typeface.DEFAULT_BOLD
+        includeFontPadding = false
+        background = shape(hues[(name.hashCode() and 0x7fffffff) % hues.size], 20)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         current = this
@@ -123,44 +195,60 @@ class BrowserActivity : Activity() {
         forgetPrivate()  // in case Haul was closed the hard way
         address = AutoCompleteTextView(this).apply {
             hint = "Search or enter an address"
-            setHintTextColor(0xFFB9CBE4.toInt())
-            setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 16.5f
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             setSelectAllOnFocus(true)
-            background = GradientDrawable().apply { setColor(0xFF24528C.toInt()); cornerRadius = dp(20).toFloat() }
-            setPadding(dp(16), 0, dp(16), 0)
+            background = null
+            setPadding(0, 0, dp(14), 0)
             setOnEditorActionListener { _, _, _ -> go(text.toString()); true }
             threshold = 1
             val hints = Hints()
             setAdapter(hints)
             setOnItemClickListener { _, _, i, _ -> hints.at(i)?.let { load(it) } }
-            setOnFocusChangeListener { _, on -> if (!shut) setText(if (on) tab.url else short(tab.url)) }
+            setOnFocusChangeListener { _, on ->
+                if (!shut) setText(if (on) tab.url else short(tab.url))
+                tools.forEach { it.visibility = if (on) View.GONE else View.VISIBLE }  // the whole width for what you type
+                if (on) grab.visibility = View.GONE else paint()
+            }
         }
         count = TextView(this).apply {
-            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            textSize = 14f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply { setStroke(dp(2), Color.WHITE); cornerRadius = dp(6).toFloat() }
+            includeFontPadding = false
         }
         val countBox = FrameLayout(this).apply {
-            addView(count, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            addView(count, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
             contentDescription = "Tabs"
+            background = touch(null)
             setOnClickListener { showTabs() }
         }
-        bar = LinearLayout(this).apply {
-            setBackgroundColor(getColor(R.color.bar))
+        homeButton = image(R.drawable.ic_home, 0, "Home") { if (signin.isNotEmpty()) leaveQuietly() else if (!shut) goHome() }
+        siteButton = image(R.drawable.ic_find, 0, "About this page") { if (!shut && tab.url.isNotEmpty() && !address.hasFocus()) about() else address.requestFocus() }
+        pill = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(round(R.drawable.ic_close, "Back to your downloads") { leave() }, dp(48), dp(56))
-            addView(address, LinearLayout.LayoutParams(0, dp(40), 1f))
-            addView(countBox, dp(48), dp(56))
-            addView(round(R.drawable.ic_more, "More") { menu(it) }, dp(44), dp(56))
+            addView(siteButton, dp(44), dp(46))
+            addView(address, LinearLayout.LayoutParams(0, dp(46), 1f))
         }
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { progressTintList = ColorStateList.valueOf(getColor(R.color.buoy)); max = 100 }
+        val plus = image(R.drawable.ic_plus, 0, "New tab") { if (!shut) open(null, tab.secret) }
+        val more = image(R.drawable.ic_more, 0, "More") { menu() }
+        bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(2), 0)
+            addView(homeButton, dp(44), dp(60))
+            addView(pill, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginStart = dp(2); marginEnd = dp(2) })
+            addView(plus, dp(42), dp(60))
+            addView(countBox, dp(42), dp(60))
+            addView(more, dp(40), dp(60))
+        }
+        tools = listOf(homeButton, plus, countBox, more)
+        bar.id = View.generateViewId()
+        address.dropDownAnchor = bar.id
+        address.dropDownWidth = MATCH_PARENT
+        progress = Line()
         holder = FrameLayout(this)
         blocked = TextView(this).apply {
             text = "Connect your VPN first.\n\nYou told Haul to use only your VPN or Tor, and this browser would use your normal connection."
@@ -184,42 +272,37 @@ class BrowserActivity : Activity() {
             background = RippleDrawable(ColorStateList.valueOf(0x33000000), GradientDrawable().apply { setColor(getColor(R.color.buoy)); cornerRadius = dp(18).toFloat() }, null)
             setOnClickListener { if (signin.isNotEmpty()) leave() else askPage(tab) { if (!isFinishing) showFound() } }
         }
+        findField = EditText(this).apply {
+            hint = "Find in this page"
+            textSize = 16.5f
+            isSingleLine = true
+            background = null
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            setOnEditorActionListener { _, _, _ -> tab.web.findNext(true); true }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { if (!shut) tab.web.findAllAsync(s.toString()) }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
         seek = LinearLayout(this).apply {
-            setBackgroundColor(getColor(R.color.bar))
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            val field = EditText(this@BrowserActivity).apply {
-                hint = "Find in this page"
-                setHintTextColor(0xFFB9CBE4.toInt())
-                setTextColor(Color.WHITE)
-                textSize = 16f
-                isSingleLine = true
-                background = null
-                imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                setOnEditorActionListener { _, _, _ -> tab.web.findNext(true); true }
-                addTextChangedListener(object : android.text.TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { if (!shut) tab.web.findAllAsync(s.toString()) }
-                    override fun afterTextChanged(s: android.text.Editable?) {}
-                })
-            }
-            addView(field, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(12) })
-            addView(small("Previous") { tab.web.findNext(false) })
-            addView(small("Next") { tab.web.findNext(true) })
-            addView(small("Close") { endSeek() })
+            addView(findField, LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginStart = dp(14) })
+            addView(image(R.drawable.ic_back, 0, "Previous") { if (!shut) tab.web.findNext(false) }.apply { rotation = 90f }, dp(46), dp(52))
+            addView(image(R.drawable.ic_forward, 0, "Next") { if (!shut) tab.web.findNext(true) }.apply { rotation = 90f }, dp(46), dp(52))
+            addView(image(R.drawable.ic_close, 0, "Close the search") { endSeek() }, dp(46), dp(52))
         }
         body = FrameLayout(this).apply {
             addView(holder, MATCH_PARENT, MATCH_PARENT)
-            addView(progress, FrameLayout.LayoutParams(MATCH_PARENT, dp(4), Gravity.TOP))
             addView(grab, FrameLayout.LayoutParams(WRAP_CONTENT, dp(56), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(18), dp(20)) })
             addView(blocked, MATCH_PARENT, MATCH_PARENT)
         }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(bar, MATCH_PARENT, WRAP_CONTENT)
-            addView(seek, MATCH_PARENT, WRAP_CONTENT)
-            addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        })
+        column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root = FrameLayout(this).apply { addView(column, MATCH_PARENT, MATCH_PARENT) }
+        setContentView(root)
+        arrange()
+        dress()
         Engine.watchers.add(watcher)
         shut = !Engine.browserAllowed
         if (!shut) wake()
@@ -239,21 +322,63 @@ class BrowserActivity : Activity() {
         paint()
     }
 
-    private fun round(icon: Int, name: String, then: (View) -> Unit) = ImageButton(this).apply {
-        setImageResource(icon)
-        contentDescription = name
-        background = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), null, null)
-        setOnClickListener(then)
+    /** The address bar is at the top, or at the bottom where the thumb is. */
+    private fun arrange() {
+        column.removeAllViews()
+        val low = Engine.prefs().getBoolean("bar_low", false)
+        val parts = listOf(bar to WRAP_CONTENT, seek to WRAP_CONTENT, progress to dp(4), body to 0)
+        for ((v, h) in if (low) parts.reversed() else parts) column.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, h, if (h == 0) 1f else 0f).apply { if (v === progress) { marginStart = dp(8); marginEnd = dp(8) } })
     }
 
-    private fun small(text: String, then: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
-        this.text = text
-        isAllCaps = false
-        minWidth = 0
-        minimumWidth = 0
-        setPadding(dp(10), 0, dp(10), 0)
-        setTextColor(Color.WHITE)
-        setOnClickListener { if (!shut) then() }
+    /** Gives everything around the page its colours. */
+    private fun dress() {
+        val k = skin
+        for (v in listOf(root, bar, seek)) v.setBackgroundColor(k.top)
+        pill.background = shape(k.pill, 23)
+        address.setTextColor(k.ink)
+        address.setHintTextColor(k.soft)
+        address.setDropDownBackgroundDrawable(shape(k.card, 16))
+        findField.setTextColor(k.ink)
+        findField.setHintTextColor(k.soft)
+        count.setTextColor(k.ink)
+        count.background = shape(Color.TRANSPARENT, 6).apply { setStroke(dp(2), k.ink) }
+        for (group in listOf(bar, seek, pill)) for (i in 0 until group.childCount) (group.getChildAt(i) as? ImageButton)?.imageTintList = ColorStateList.valueOf(k.ink)
+        progress.invalidate()
+        @Suppress("DEPRECATION")
+        window.run {
+            statusBarColor = k.top
+            navigationBarColor = if (Engine.prefs().getBoolean("bar_low", false)) k.top else if (k.dark) k.top else getColor(R.color.ground)
+            val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or if (android.os.Build.VERSION.SDK_INT >= 27) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
+            decorView.systemUiVisibility = decorView.systemUiVisibility and light.inv() or if (k.dark) 0 else light
+        }
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        popup?.dismiss()
+        uncover()
+        body.setBackgroundColor(getColor(R.color.ground))
+        blocked.setTextColor(getColor(R.color.ink))
+        blocked.setBackgroundColor(getColor(R.color.ground))
+        dress()
+        if (!shut && tab.url.isEmpty()) home(tab)
+    }
+
+    private fun coverWith(v: View) {
+        uncover()
+        endSheet()
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
+        address.clearFocus()
+        cover = v.apply { isClickable = true }
+        column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        root.addView(v, MATCH_PARENT, MATCH_PARENT)
+    }
+
+    private fun uncover() {
+        cover?.let { root.removeView(it) }
+        cover = null
+        column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        if (::pill.isInitialized) dress()
     }
 
     private fun endSeek() {
@@ -263,15 +388,23 @@ class BrowserActivity : Activity() {
     }
 
     /** Pages you know, while you type an address. They never leave this phone. */
-    private inner class Hints : ArrayAdapter<String>(this, android.R.layout.simple_list_item_2, android.R.id.text1) {
+    private fun line(title: String, url: String, k: Skin) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(18), dp(9), dp(8), dp(9))
+        addView(badge(short(url)), dp(30), dp(30))
+        addView(LinearLayout(this@BrowserActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(title.ifBlank { short(url) }, 16f, k.ink))
+            addView(text(url.substringAfter("://").removePrefix("www."), 13.5f, k.soft))
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(16) })
+    }
+
+    private inner class Hints : ArrayAdapter<String>(this, 0) {
         private var shown = listOf<Pair<String, String>>()
         fun at(i: Int) = shown.getOrNull(i)?.second
         override fun getCount() = shown.size
         override fun getItem(i: Int) = shown.getOrNull(i)?.second
-        override fun getView(i: Int, old: View?, parent: android.view.ViewGroup): View = super.getView(i, old, parent).apply {
-            findViewById<TextView>(android.R.id.text1).run { text = shown.getOrNull(i)?.first; isSingleLine = true; textSize = 16f }
-            findViewById<TextView>(android.R.id.text2).run { text = shown.getOrNull(i)?.second?.substringAfter("://"); isSingleLine = true }
-        }
+        override fun getView(i: Int, old: View?, parent: android.view.ViewGroup): View = line(shown.getOrNull(i)?.first ?: "", shown.getOrNull(i)?.second ?: "", skin)
         override fun getFilter() = object : Filter() {
             override fun performFiltering(typed: CharSequence?): FilterResults {
                 val words = typed.toString().lowercase().split(' ').filter { it.isNotEmpty() }
@@ -363,8 +496,10 @@ class BrowserActivity : Activity() {
     }
 
     private fun show(t: Tab) {
-        if (::tab.isInitialized && tab !== t) { tab.web.onPause(); endSeek(); endSheet() }
+        if (::tab.isInitialized && tab !== t) { snap(tab); tab.web.onPause(); endSeek(); endSheet() }
         tab = t
+        progress.part = 100
+        dress()
         holder.removeAllViews()
         holder.addView(t.web, MATCH_PARENT, MATCH_PARENT)
         t.web.onResume()
@@ -381,57 +516,147 @@ class BrowserActivity : Activity() {
         if (tabs.isEmpty()) open(null) else if (tab === t) show(tabs[maxOf(0, i - 1)]) else paint()
     }
 
-    private fun showTabs() {
+    /** A small picture of the page for the overview. */
+    private fun snap(t: Tab) {
+        val w = t.web
+        if (w.width == 0 || w.parent == null) return
+        try {
+            val b = Bitmap.createBitmap(420, 480, Bitmap.Config.RGB_565)
+            val c = Canvas(b)
+            c.drawColor(if (t.url.isEmpty()) skin(t.secret).top else Color.WHITE)
+            c.scale(420f / w.width, 420f / w.width)
+            c.translate(-w.scrollX.toFloat(), -w.scrollY.toFloat())
+            w.draw(c)
+            t.look = b
+        } catch (_: RuntimeException) {} catch (_: OutOfMemoryError) {}
+    }
+
+    private fun showTabs(secret: Boolean = ::tab.isInitialized && tab.secret) {
         if (shut) return
-        endSheet()
-        lateinit var box: AlertDialog
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), 0) }
-        for (t in tabs.toList()) list.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = RippleDrawable(ColorStateList.valueOf(0x22000000), GradientDrawable().apply { setColor(if (t === tab) getColor(R.color.ground) else Color.TRANSPARENT); cornerRadius = dp(10).toFloat() }, null)
-            setOnClickListener { box.dismiss(); show(t) }
-            addView(TextView(this@BrowserActivity).apply {
-                text = t.title.ifBlank { short(t.url) } + "\n" + (if (t.secret) "Private" else "") + (if (t.secret && t.url.isNotEmpty()) ", " else "") + short(t.url)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                textSize = 16f
-                setTextColor(getColor(R.color.ink))
-                setPadding(dp(14), dp(10), 0, dp(10))
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(ImageButton(this@BrowserActivity).apply {
-                setImageResource(R.drawable.ic_close)
-                imageTintList = ColorStateList.valueOf(getColor(R.color.ink))
-                contentDescription = "Close ${t.title}"
-                background = RippleDrawable(ColorStateList.valueOf(0x33888888), null, null)
-                setOnClickListener { val last = tabs.size == 1; close(t); if (last) box.dismiss() else list.removeView(parent as View) }
-            }, dp(48), dp(48))
+        if (cover == null) snap(tab)
+        val k = skin(secret)
+        val normal = tabs.count { !it.secret }
+        val choose = { icon: View, name: String, on: Boolean, then: () -> Unit ->
+            FrameLayout(this).apply {
+                contentDescription = name
+                isSelected = on
+                background = touch(shape(if (on) k.card else Color.TRANSPARENT, if (on) 14 else 22))
+                addView(icon, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+                setOnClickListener { then() }
+            }
+        }
+        val number = TextView(this).apply {
+            text = normal.toString()
+            gravity = Gravity.CENTER
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            setTextColor(k.ink)
+            background = shape(Color.TRANSPARENT, 6).apply { setStroke(dp(2), k.ink) }
+        }
+        val mask = ImageView(this).apply { setImageResource(R.drawable.ic_private); imageTintList = ColorStateList.valueOf(k.ink) }
+        val head = FrameLayout(this).apply {
+            addView(image(R.drawable.ic_plus, if (k.dark) 0xFF1D1B2E.toInt() else Color.WHITE, "New tab") { uncover(); if (secret) openPrivate() else open(null) }.apply { background = touch(shape(k.accent, 14)) },
+                FrameLayout.LayoutParams(dp(46), dp(46), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(14) })
+            addView(LinearLayout(this@BrowserActivity).apply {
+                background = shape(k.pill, 24)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                addView(choose(number, "Your tabs", !secret) { showTabs(false) }, dp(64), dp(42))
+                addView(choose(mask, "Private tabs", secret) { showTabs(true) }, dp(64), dp(42))
+            }, FrameLayout.LayoutParams(WRAP_CONTENT, dp(48), Gravity.CENTER))
+            addView(image(R.drawable.ic_trash, k.ink, "Close all of these tabs") {
+                val gone = tabs.filter { it.secret == secret }
+                if (gone.isNotEmpty()) AlertDialog.Builder(this@BrowserActivity).setMessage(if (gone.size == 1) "Close this tab?" else "Close these ${gone.size} tabs?").setNegativeButton("Cancel", null)
+                    .setPositiveButton("Close") { _, _ -> gone.forEach { close(it) }; showTabs(false) }.show()
+            }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(8) })
+        }
+        val across = if (resources.configuration.screenWidthDp >= 600) 4 else 2
+        val gap = dp(6)
+        val wide = (resources.displayMetrics.widthPixels - dp(12)) / across - 2 * gap
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(4), dp(6), dp(24)) }
+        val some = tabs.filter { it.secret == secret }
+        for (row in some.chunked(across)) grid.addView(LinearLayout(this).apply {
+            for (t in row) addView(card(t, k, wide), LinearLayout.LayoutParams(wide, WRAP_CONTENT).apply { setMargins(gap, gap, gap, gap) })
         }, MATCH_PARENT, WRAP_CONTENT)
-        box = AlertDialog.Builder(this).setTitle("Tabs").setView(ScrollView(this).apply { addView(list) })
-            .setPositiveButton("New tab") { _, _ -> open(null) }
-            .setNeutralButton("Private tab") { _, _ -> openPrivate() }
-            .setNegativeButton("Close all") { _, _ -> tabs.toList().forEach { close(it) } }.show()
+        if (some.isEmpty()) grid.addView(TextView(this).apply {
+            text = if (secret) "No private tabs.\n\nHaul does not remember what you open in one, and the sites forget you when you close the last one." else "No tabs are open."
+            textSize = 16.5f
+            gravity = Gravity.CENTER
+            setTextColor(k.soft)
+            setPadding(dp(40), dp(120), dp(40), 0)
+        }, MATCH_PARENT, WRAP_CONTENT)
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(k.top)
+            addView(head, MATCH_PARENT, dp(64))
+            addView(ScrollView(this@BrowserActivity).apply { isVerticalScrollBarEnabled = false; addView(grid) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+        coverWith(page)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = k.top
+    }
+
+    private fun card(t: Tab, k: Skin, wide: Int): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val name = t.title.ifBlank { short(t.url) }.ifBlank { "New tab" }
+        contentDescription = name + if (t.secret) ", private tab" else ", tab"
+        background = shape(if (t === tab) k.accent else k.card, 18)
+        val edge = dp(if (t === tab) 3 else 1)
+        setPadding(edge, 0, edge, edge)
+        clipToOutline = true
+        setOnClickListener { uncover(); show(t) }
+        val ink = if (t === tab) (if (k.dark) 0xFF1D1B2E.toInt() else Color.WHITE) else k.ink
+        addView(LinearLayout(this@BrowserActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, 0, 0)
+            addView(badge(short(t.url).ifBlank { "Haul" }, t.icon), dp(20), dp(20))
+            addView(text(name, 14f, ink, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+            addView(image(R.drawable.ic_close, ink, "Close $name") { close(t); if (tabs.any { it.secret == t.secret }) showTabs(t.secret) else showTabs(false) }, dp(40), dp(40))
+        }, MATCH_PARENT, dp(40))
+        addView(FrameLayout(this@BrowserActivity).apply {
+            background = shape(if (t.url.isEmpty()) k.top else if (k.dark) k.pill else Color.WHITE, 15)
+            clipToOutline = true
+            val b = t.look
+            if (b != null) addView(ImageView(this@BrowserActivity).apply { setImageBitmap(b); scaleType = ImageView.ScaleType.FIT_XY }, MATCH_PARENT, MATCH_PARENT)
+            else addView(badge(short(t.url).ifBlank { "Haul" }, t.icon), FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+        }, MATCH_PARENT, wide * 480 / 420)
     }
 
     private fun openPrivate() {
         if (privatePossible) open(null, true) else say("Private tabs need a newer “Android System WebView”. Update it in the Play Store.")
     }
 
+    private fun goHome() {
+        endSeek()
+        endSheet()
+        synchronized(tab.found) { tab.found.clear() }
+        home(tab)
+        paint()
+    }
+
     private fun home(t: Tab) {
-        val saved = bookmarks()
-        val list = (0 until saved.length()).map { saved.getJSONObject(it) }.map { it.getString("title") to it.getString("url") }
-        val sites = list + listOf("YouTube" to "https://m.youtube.com/", "Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/",
-            "Facebook" to "https://m.facebook.com/", "Vimeo" to "https://vimeo.com/", "DuckDuckGo" to "https://duckduckgo.com/")
-        val dark = resources.configuration.uiMode and 0x30 == 0x20
-        val (ground, deck, ink) = if (dark) Triple("#0d1f38", "#15304f", "#e8f0fa") else Triple("#e6edf5", "#fff", "#0f2a4d")
-        val links = sites.joinToString("") { (n, u) -> "<a href=\"${TextUtils.htmlEncode(u)}\">${TextUtils.htmlEncode(n)}</a>" }
+        val saved = pagesOf("bookmarks")
+        val sites = (saved + listOf("YouTube" to "https://m.youtube.com/", "Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/",
+            "Facebook" to "https://m.facebook.com/", "X" to "https://x.com/", "Reddit" to "https://www.reddit.com/", "Vimeo" to "https://vimeo.com/", "Pinterest" to "https://www.pinterest.com/")).distinctBy { short(it.second) }.take(8)
+        val k = skin(t.secret)
+        val css = { c: Int -> "#%06X".format(c and 0xFFFFFF) }
+        val safe = { x: String -> TextUtils.htmlEncode(x) }
         t.url = ""
+        t.icon = null
         t.title = if (t.secret) "Private tab" else "New tab"
-        val words = if (t.secret) "Private tab. Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it."
-            else "Open a page and play the video. Haul shows a button as soon as it finds something, and then you choose the version you want."
-        t.web.loadDataWithBaseURL(null, """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>New tab</title>
-            <style>body{margin:0;padding:26px 18px;background:$ground;color:$ink;font:17px/1.45 sans-serif}p{margin:0 0 20px}div{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-            a{background:$deck;color:$ink;text-decoration:none;padding:16px;border-radius:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style>
-            <p>$words</p><div>$links</div>""", "text/html", "utf-8", null)
+        val tiles = sites.joinToString("") { (n, u) -> "<a class=t href=\"${safe(u)}\"><i style=\"background:${css(hues[(short(u).hashCode() and 0x7fffffff) % hues.size])}\">${safe((n.firstOrNull { it.isLetterOrDigit() } ?: '•').uppercase())}</i><span>${safe(n)}</span></a>" }
+        val last = if (t.secret) "" else pagesOf("history").filter { p -> sites.none { it.second == p.second } }.take(4).joinToString("") { (n, u) -> "<a class=r href=\"${safe(u)}\"><b>${safe(n)}</b><small>${safe(short(u))}</small></a>" }
+        val words = if (t.secret) "<h2>You are in a private tab</h2><p>Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it.</p>" else ""
+        t.web.setBackgroundColor(k.top)
+        t.web.loadDataWithBaseURL(null, """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>${t.title}</title>
+            <style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;padding:9vh 18px 110px;background:${css(k.top)};color:${css(k.ink)};font:16px/1.45 sans-serif}a{color:inherit;text-decoration:none}
+            h1{font-size:46px;letter-spacing:-2px;text-align:center;margin:0 0 26px;line-height:1}h1 u{text-decoration:none;color:${css(getColor(R.color.buoy))}}h2{font-size:18px;margin:26px 0 10px}p{margin:0;color:${css(k.soft)}}
+            .s{display:flex;align-items:center;height:58px;border-radius:29px;background:${css(k.pill)};color:${css(k.soft)};padding:0 22px;font-size:17px;margin-bottom:28px}
+            .g{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 6px}.t{text-align:center;overflow:hidden}.t i{display:grid;place-items:center;width:54px;height:54px;border-radius:50%;margin:0 auto 7px;color:#fff;font:600 22px sans-serif}
+            .t span{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.c{background:${css(k.card)};border-radius:22px;padding:6px 18px;margin-top:10px}.r{display:block;padding:11px 0;overflow:hidden}.r+.r{border-top:1px solid ${css(k.line)}}
+            .r b,.r small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.r small{color:${css(k.soft)};font-size:13px}.d{display:block;background:${css(k.card)};border-radius:22px;padding:16px 18px;margin-top:28px;font-weight:500}</style>
+            <h1>Haul<u>.</u></h1><a class=s href="haul:search">Search or enter an address</a>$words<div class=g>$tiles</div>
+            <a class=d href="haul:downloads">Your downloads</a>${if (last.isEmpty()) "" else "<h2>Visited last</h2><div class=c>$last</div>"}""", "text/html", "utf-8", null)
     }
 
     // loading
@@ -477,7 +702,9 @@ class BrowserActivity : Activity() {
             tabs.forEach { it.web.destroy() }
             tabs.clear()
             forgetPrivate()
-            progress.visibility = View.GONE
+            progress.part = 100
+            popup?.dismiss()
+            uncover()
             grab.visibility = View.GONE
             address.setText("")
         } else if (ok && shut) {
@@ -491,10 +718,15 @@ class BrowserActivity : Activity() {
         if (!::tab.isInitialized || shut) return
         if (!address.hasFocus()) address.setText(short(tab.url))
         count.text = tabs.size.toString()
+        val start = tab.url.isEmpty()
+        siteButton.setImageResource(if (tab.secret) R.drawable.ic_private else if (start) R.drawable.ic_find else if (tab.url.startsWith("https")) R.drawable.ic_lock else R.drawable.ic_open_lock)
+        siteButton.contentDescription = if (start) "Search" else "About this page"
+        homeButton.setImageResource(if (signin.isNotEmpty()) R.drawable.ic_close else R.drawable.ic_home)
+        homeButton.contentDescription = if (signin.isNotEmpty()) "Cancel" else "Home"
         val known = KNOWN.containsMatchIn(Uri.parse(tab.url).host ?: "")
         val n = synchronized(tab.found) { tab.found.size }
         grab.text = if (signin.isNotEmpty()) "I am signed in" else if (n > 0) "Download ($n)" else "Download"
-        grab.visibility = if (sheet == null && (signin.isNotEmpty() || n > 0 || known)) View.VISIBLE else View.GONE
+        grab.visibility = if (sheet == null && !address.hasFocus() && (signin.isNotEmpty() || n > 0 || known)) View.VISIBLE else View.GONE
     }
 
     private fun note(t: Tab, u: Uri, kind: String, ref: String) {
@@ -552,7 +784,12 @@ class BrowserActivity : Activity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val u = request.url
             if (u.scheme == "http" || u.scheme == "https") return false
-            if (u.scheme == "magnet") choose(JSONObject().put("page", true).put("url", u.toString()))
+            if (u.scheme == "haul") {  // only the start page has such links
+                if (t.url.isEmpty() && t === tab) if (u.schemeSpecificPart == "downloads") leave() else {
+                    address.requestFocus()
+                    getSystemService(InputMethodManager::class.java).showSoftInput(address, 0)
+                }
+            } else if (u.scheme == "magnet") choose(JSONObject().put("page", true).put("url", u.toString()))
             else if (request.hasGesture()) say("This link wants to open another app. Haul stays here.")
             return true
         }
@@ -560,6 +797,8 @@ class BrowserActivity : Activity() {
         override fun onPageStarted(view: WebView, url: String, icon: Bitmap?) {
             if (!url.startsWith("http")) return
             if (!t.emptied) synchronized(t.found) { t.found.clear() }
+            t.icon = null
+            view.setBackgroundColor(Color.WHITE)
             t.emptied = false
             t.url = url
             if (t === tab) paint()
@@ -591,10 +830,10 @@ class BrowserActivity : Activity() {
     private inner class Chrome(val t: Tab) : WebChromeClient() {
         override fun onProgressChanged(view: WebView, n: Int) {
             if (t !== tab) return
-            progress.progress = n
-            progress.visibility = if (n < 100) View.VISIBLE else View.GONE
+            progress.part = if (t.url.isEmpty()) 100 else n
         }
-        override fun onReceivedTitle(view: WebView, title: String?) { t.title = title ?: "" }
+        override fun onReceivedTitle(view: WebView, title: String?) { if (t.url.isNotEmpty()) t.title = title ?: "" }
+        override fun onReceivedIcon(view: WebView, icon: Bitmap?) { if (t.url.isNotEmpty()) t.icon = icon }
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()  // no camera, no microphone
         override fun onCreateWindow(view: WebView, dialog: Boolean, gesture: Boolean, result: Message): Boolean {
             if (!gesture) return false  // a pop-up you did not ask for
@@ -638,7 +877,7 @@ class BrowserActivity : Activity() {
             }
         } else {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = if (on) 0 else View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            window.decorView.systemUiVisibility = if (on) { dress(); window.decorView.systemUiVisibility and (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY).inv() } else View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
     }
 
@@ -771,6 +1010,14 @@ class BrowserActivity : Activity() {
                             try { DownloadService.start(this@BrowserActivity) } catch (e: IllegalStateException) { android.util.Log.w("Haul", "service", e) }
                         }
                     }
+                    "peek" -> {
+                        val id = m.getString("id")
+                        val url = m.getString("url")
+                        val code = Peek.code(url)
+                        val answer = { text: String? -> sheetWeb?.evaluateJavascript("haulPeeked(${JSONObject.quote(id)}, ${if (text == null) "null" else JSONObject.quote(text)})", null); Unit }
+                        // Usually the post is already open right here. A private tab is never opened a second time elsewhere.
+                        if (code == null) answer(null) else Peek.read(tab.web, code) { if (it != null || tab.secret) answer(it) else Peek.open(this@BrowserActivity, url, answer) }
+                    }
                     "signin" -> { endSheet(); signin = m.getString("site"); open("https://www.$signin/"); paint() }
                 }
             }
@@ -808,36 +1055,94 @@ class BrowserActivity : Activity() {
 
     // menu, bookmarks, history
 
-    private fun menu(at: View) {
+    private fun menu() {
         if (shut) return
-        PopupMenu(this, at).apply {
-            val add = { text: String, then: () -> Unit -> menu.add(text).setOnMenuItemClickListener { then(); true } }
-            add("New tab") { open(null) }
-            add("New private tab") { openPrivate() }
-            if (tab.web.canGoForward()) add("Forward") { tab.web.goForward() }
-            if (tab.url.isNotEmpty()) {
-                add("Load again") { tab.web.reload() }
-                if (pagesOf("bookmarks").any { it.second == tab.url }) add("Remove bookmark") { forgetPage("bookmarks", tab.url); say("Bookmark removed") }
-                else add("Add bookmark") { keep("bookmarks", tab.title, tab.url, 100); say("Bookmark added") }
-                add("Find in this page") { seek.visibility = View.VISIBLE; seek.getChildAt(0).requestFocus(); getSystemService(InputMethodManager::class.java).showSoftInput(seek.getChildAt(0), 0) }
-                add("Copy address") { copy(tab.url) }
-            }
-            add("Bookmarks") { listOfPages("bookmarks", "Bookmarks") }
-            add("History") { listOfPages("history", "History") }
-            add(if (tab.desktop) "Phone version of the page" else "Computer version of the page") { desktop() }
-            add(if (blockAds) "Allow ads" else "Block ads") {
-                blockAds = !blockAds
-                Engine.prefs().edit().putBoolean("block_ads", blockAds).apply()
-                tab.web.reload()
-            }
-            add("Search with") {
-                val names = ENGINES.keys.toTypedArray()
-                AlertDialog.Builder(this@BrowserActivity).setTitle("Search with").setSingleChoiceItems(names, maxOf(0, names.indexOf(Engine.prefs().getString("search", "")))) { d, i ->
-                    Engine.prefs().edit().putString("search", names[i]).apply(); d.dismiss() }.show()
-            }
-            add("Clear browser data") { clear() }
-            show()
+        val k = skin
+        val here = tab.url.isNotEmpty()
+        val marked = here && pagesOf("bookmarks").any { it.second == tab.url }
+        lateinit var box: PopupWindow
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
+        fun button(icon: Int, name: String, on: Boolean, full: Boolean = false, then: () -> Unit) = FrameLayout(this).apply {
+            addView(image(icon, if (full) (if (k.dark) 0xFF1D1B2E.toInt() else Color.WHITE) else k.ink, name) { box.dismiss(); then() }.apply {
+                background = touch(shape(if (full) k.accent else k.top, if (full) 14 else 23))
+                isEnabled = on
+                alpha = if (on) 1f else 0.35f
+            }, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
         }
+        list.addView(LinearLayout(this).apply {
+            setPadding(dp(8), 0, dp(8), dp(8))
+            for (b in listOf(button(R.drawable.ic_forward, "Forward", tab.web.canGoForward()) { tab.web.goForward() },
+                button(if (marked) R.drawable.ic_star_full else R.drawable.ic_star, if (marked) "Remove bookmark" else "Add bookmark", here, marked) {
+                    if (marked) { forgetPage("bookmarks", tab.url); say("Bookmark removed") } else { keep("bookmarks", tab.title, tab.url, 100); say("Bookmark added") }
+                },
+                button(R.drawable.ic_down, "Download from this page", here) { askPage(tab) { if (!isFinishing) showFound() } },
+                button(R.drawable.ic_info, "About this page", here) { about() },
+                button(R.drawable.ic_reload, "Load again", here) { tab.web.reload() })) addView(b, LinearLayout.LayoutParams(0, dp(50), 1f))
+        }, MATCH_PARENT, WRAP_CONTENT)
+        fun item(icon: Int, words: String, ticked: Boolean? = null, then: () -> Unit) = list.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = touch(null, 1)
+            setPadding(dp(20), 0, dp(14), 0)
+            addView(ImageView(this@BrowserActivity).apply { setImageResource(icon); imageTintList = ColorStateList.valueOf(k.soft) }, dp(22), dp(22))
+            addView(text(words, 16f, k.ink), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(18) })
+            if (ticked != null) addView(CheckBox(this@BrowserActivity).apply { isChecked = ticked; isClickable = false; isFocusable = false; buttonTintList = ColorStateList.valueOf(if (ticked) k.accent else k.soft) })
+            setOnClickListener { box.dismiss(); then() }
+        }, MATCH_PARENT, dp(48))
+        fun gap() = list.addView(View(this).apply { setBackgroundColor(k.line) }, LinearLayout.LayoutParams(MATCH_PARENT, maxOf(1, dp(1))).apply { setMargins(dp(20), dp(6), dp(20), dp(6)) })
+        item(R.drawable.ic_plus, "New tab") { open(null) }
+        item(R.drawable.ic_private, "New private tab") { openPrivate() }
+        gap()
+        item(R.drawable.ic_history, "History") { showPages("history", "History") }
+        item(R.drawable.ic_trash, "Delete browser data") { clear() }
+        gap()
+        item(R.drawable.ic_down, "Downloads") { leave() }
+        item(R.drawable.ic_bookmarks, "Bookmarks") { showPages("bookmarks", "Bookmarks") }
+        gap()
+        if (here) {
+            item(R.drawable.ic_find, "Find in this page") {
+                seek.visibility = View.VISIBLE
+                findField.requestFocus()
+                getSystemService(InputMethodManager::class.java).showSoftInput(findField, 0)
+            }
+            item(R.drawable.ic_share, "Share") { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), null)) }
+            item(R.drawable.ic_computer, "Computer version", tab.desktop) { desktop() }
+        }
+        item(R.drawable.ic_shield, "Block ads and trackers", blockAds) {
+            blockAds = !blockAds
+            Engine.prefs().edit().putBoolean("block_ads", blockAds).apply()
+            if (here) tab.web.reload()
+        }
+        val low = Engine.prefs().getBoolean("bar_low", false)
+        item(R.drawable.ic_place, "Address bar at the bottom", low) { Engine.prefs().edit().putBoolean("bar_low", !low).apply(); arrange(); dress() }
+        item(R.drawable.ic_find, "Search with ${engine()}") {
+            val names = ENGINES.keys.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Search with").setSingleChoiceItems(names, names.indexOf(engine())) { d, i -> Engine.prefs().edit().putString("search", names[i]).apply(); d.dismiss() }.show()
+        }
+        box = PopupWindow(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(list); background = shape(k.card, 24); clipToOutline = true }, dp(292), WRAP_CONTENT, true)
+        box.setBackgroundDrawable(shape(k.card, 24))
+        box.elevation = dp(10).toFloat()
+        box.setOnDismissListener { popup = null }
+        popup = box
+        val space = IntArray(2).also { bar.getLocationInWindow(it) }
+        if (low) box.showAtLocation(root, Gravity.BOTTOM or Gravity.END, dp(6), window.decorView.height - space[1] - bar.height + dp(6)) else box.showAtLocation(root, Gravity.TOP or Gravity.END, dp(6), space[1] + dp(4))
+    }
+
+    private fun engine() = Engine.prefs().getString("search", "").let { if (it in ENGINES) it!! else ENGINES.keys.first() }
+
+    private fun about() {
+        val url = tab.url
+        val safe = url.startsWith("https")
+        val names = jar(tab).getCookie(url).orEmpty().split("; ").filter { '=' in it }.map { it.substringBefore('=') }
+        AlertDialog.Builder(this).setTitle(short(url)).setMessage((if (safe) "The connection is encrypted. Nobody on the way can read along." else "The connection is not encrypted. Others in your network can read along.") +
+            "\n\n" + (if (names.isEmpty()) "This site has stored no cookies." else "Cookies of this site: ${names.size}. They also keep you signed in.") + "\n\n" + (if (blockAds) "Ads and trackers are blocked." else "Ads and trackers are allowed.") + "\n\n" + url.take(300))
+            .setPositiveButton("Close", null).setNeutralButton("Copy address") { _, _ -> copy(url) }.apply {
+                if (names.isNotEmpty()) setNegativeButton("Delete cookies") { _, _ ->
+                    val host = Uri.parse(url).host ?: ""
+                    for (n in names) for (d in listOf("", "; Domain=$host", "; Domain=.${Cookies.siteOf(url)}")) jar(tab).setCookie(url, "$n=; Max-Age=0; Path=/$d" + if (safe) "; Secure" else "")
+                    jar(tab).flush()
+                    tab.web.reload()
+                }
+            }.show()
     }
 
     private fun desktop() {
@@ -847,8 +1152,6 @@ class BrowserActivity : Activity() {
             WebSettings.getDefaultUserAgent(this).replace("; wv", "").replace(Regex("""Version/[\d.]+ """), "")
         tab.web.reload()
     }
-
-    private fun bookmarks() = try { JSONArray(Engine.prefs().getString("bookmarks", "[]")) } catch (_: Exception) { JSONArray() }
 
     private fun pagesOf(where: String): List<Pair<String, String>> = try {
         JSONArray(Engine.prefs().getString(where, "[]")).let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { it.getString("title") to it.getString("url") } }
@@ -866,21 +1169,59 @@ class BrowserActivity : Activity() {
         Engine.prefs().edit().putString(where, JSONArray(all.take(most)).toString()).apply()
     }
 
-    private fun listOfPages(where: String, title: String) {
-        val all = pagesOf(where)
-        if (all.isEmpty()) return say(if (where == "history") "Nothing here yet." else "Add one with the menu while a page is open.")
-        AlertDialog.Builder(this).setTitle(title).setItems(all.map { it.first + "\n" + short(it.second) }.toTypedArray()) { _, i -> load(all[i].second) }
-            .setNeutralButton("Delete") { _, _ ->
-                val gone = BooleanArray(all.size)
-                AlertDialog.Builder(this).setTitle("Delete which ones?").setMultiChoiceItems(all.map { it.first }.toTypedArray(), gone) { _, i, on -> gone[i] = on }
-                    .setPositiveButton("Delete") { _, _ -> all.forEachIndexed { i, p -> if (gone[i]) forgetPage(where, p.second) } }
-                    .setNeutralButton("Delete all") { _, _ -> Engine.prefs().edit().remove(where).apply() }.setNegativeButton("Cancel", null).show()
-            }.setNegativeButton("Close", null).show()
+    private fun showPages(where: String, title: String, only: String = "") {
+        val k = skin
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(24)) }
+        fun fill(words: String) {
+            list.removeAllViews()
+            val some = pagesOf(where).filter { words.isBlank() || (it.first + it.second).contains(words.trim(), true) }
+            for ((name, url) in some.take(200)) list.addView(line(name, url, k).apply {
+                background = touch(null, 1)
+                setOnClickListener { uncover(); load(url) }
+                addView(image(R.drawable.ic_close, k.soft, "Delete $name") { forgetPage(where, url); list.removeView(this) }, dp(46), dp(46))
+            }, MATCH_PARENT, WRAP_CONTENT)
+            if (some.isEmpty()) list.addView(TextView(this).apply {
+                text = if (words.isNotBlank()) "Nothing found." else if (where == "history") "Nothing here yet." else "Open a page, then tap the star in the menu."
+                textSize = 16.5f
+                gravity = Gravity.CENTER
+                setTextColor(k.soft)
+                setPadding(dp(40), dp(90), dp(40), 0)
+            }, MATCH_PARENT, WRAP_CONTENT)
+        }
+        val field = EditText(this).apply {
+            hint = "Search"
+            textSize = 16.5f
+            isSingleLine = true
+            background = shape(k.pill, 23)
+            setTextColor(k.ink)
+            setHintTextColor(k.soft)
+            setPadding(dp(20), 0, dp(20), 0)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = fill(s.toString())
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        fill(only)
+        coverWith(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(k.top)
+            addView(LinearLayout(this@BrowserActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(image(R.drawable.ic_back, k.ink, "Back to the page") { uncover() }, dp(54), dp(60))
+                addView(text(title, 21f, k.ink, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                if (where == "history") addView(image(R.drawable.ic_trash, k.ink, "Delete browser data") { clear() }, dp(54), dp(60))
+            }, MATCH_PARENT, dp(60))
+            addView(field, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)).apply { setMargins(dp(14), 0, dp(14), dp(10)) })
+            addView(ScrollView(this@BrowserActivity).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        })
     }
 
     private fun clear() {
         AlertDialog.Builder(this).setMessage("Delete history, cookies and saved pages? You are then signed out of every site. Bookmarks stay.").setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
+                uncover()
                 Engine.prefs().edit().remove("history").apply()
                 WebStorage.getInstance().deleteAllData()
                 tabs.forEach { it.web.clearCache(true); it.web.clearHistory(); it.web.clearFormData() }
@@ -899,7 +1240,9 @@ class BrowserActivity : Activity() {
         when {
             shut -> leaveQuietly()
             full != null -> endFull()
+            cover != null -> uncover()
             sheet != null -> endSheet()
+            address.hasFocus() -> { getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0); address.clearFocus() }
             seek.visibility == View.VISIBLE -> endSeek()
             tab.web.canGoBack() -> tab.web.goBack()
             tabs.size > 1 -> close(tab)

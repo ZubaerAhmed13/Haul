@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,7 +59,7 @@ sealed class Window : Form
     readonly bool strict;
     CoreWebView2Environment? pages;
     Tab? shown;
-    int top = 88, right, popups;
+    int top = 88, right, left, popups;
     bool ads = true, full;
     FormWindowState before;
 
@@ -73,13 +74,19 @@ sealed class Window : Form
         Text = "Haul";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(LogicalToDeviceUnits(1240), LogicalToDeviceUnits(800));
+        Size = new Size(LogicalToDeviceUnits(1256), LogicalToDeviceUnits(808));
         MinimumSize = new Size(LogicalToDeviceUnits(780), LogicalToDeviceUnits(500));
         BackColor = Color.FromArgb(0x12, 0x3a, 0x6b);
         shell.Dock = DockStyle.Fill;
         shell.DefaultBackgroundColor = BackColor;
         Controls.Add(shell);
-        Resize += (_, _) => Arrange();
+        Padding = new Padding(0, Edge, 0, 0);
+        Resize += (_, _) =>
+        {
+            Padding = new Padding(0, full || WindowState == FormWindowState.Maximized ? 0 : Edge, 0, 0);
+            Arrange();
+            Tell(new { ev = "window", big = WindowState == FormWindowState.Maximized, full });
+        };
         DpiChanged += (_, _) => Arrange();
         Load += async (_, _) =>
         {
@@ -93,6 +100,40 @@ sealed class Window : Form
             try { BeginInvoke(new Action(Close)); } catch (Exception) { }  // Haul has closed
         }) { IsBackground = true }.Start();
     }
+
+    // The tabs are in the title bar, so Windows' own title bar is taken away. The other edges, the shadow and snapping stay.
+
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    int Edge => LogicalToDeviceUnits(5);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x27);  // measure the frame again
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x83 && m.WParam != IntPtr.Zero && !full)  // how large is the inside?
+        {
+            var before = Marshal.PtrToStructure<Rect>(m.LParam).Top;
+            base.WndProc(ref m);
+            var r = Marshal.PtrToStructure<Rect>(m.LParam);
+            r.Top = before + (WindowState == FormWindowState.Maximized || (GetWindowLong(Handle, -16) & 0x01000000) != 0 ? SystemInformation.FrameBorderSize.Height + 4 : 0);
+            Marshal.StructureToPtr(r, m.LParam, false);
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
+        if (m.Msg == 0x84 && m.Result == (IntPtr)1 && !full && WindowState == FormWindowState.Normal)  // the upper edge resizes
+        {
+            var at = PointToClient(new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16))));
+            if (at.Y < Edge) m.Result = (IntPtr)(at.X < 12 ? 13 : at.X > ClientSize.Width - 12 ? 14 : 12);
+        }
+    }
+
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
 
     static string Get(Dictionary<string, object> m, string k) => m.TryGetValue(k, out var v) ? Convert.ToString(v) ?? "" : "";
     static bool Is(Dictionary<string, object> m, string k) => m.TryGetValue(k, out var v) && v is bool b && b;
@@ -130,6 +171,7 @@ sealed class Window : Form
         var core = shell.CoreWebView2;
         core.Settings.AreDevToolsEnabled = core.Settings.AreDefaultContextMenusEnabled = core.Settings.IsStatusBarEnabled = false;
         core.Settings.AreBrowserAcceleratorKeysEnabled = core.Settings.IsZoomControlEnabled = false;
+        core.Settings.IsNonClientRegionSupportEnabled = true;  // empty space next to the tabs moves the window
         core.NavigationStarting += (_, e) => e.Cancel = !Mine(e.Uri);
         core.FrameNavigationStarting += (_, e) => e.Cancel = !Mine(e.Uri);
         core.NewWindowRequested += (_, e) => e.Handled = true;
@@ -185,7 +227,19 @@ sealed class Window : Form
             case "stop": t?.View.CoreWebView2.Stop(); break;
             case "close": if (t != null) Drop(t); break;
             case "zoom": if (t != null) t.View.ZoomFactor = Convert.ToDouble(m["by"]); break;
-            case "place": top = Convert.ToInt32(m["top"]); right = Convert.ToInt32(m["right"]); Show(t); break;
+            case "place": top = Convert.ToInt32(m["top"]); right = Convert.ToInt32(m["right"]); left = m.ContainsKey("left") ? Convert.ToInt32(m["left"]) : 0; Show(t); break;
+            case "forget": if (t != null) await Forget(t, Get(m, "site")); break;
+            case "window":
+                switch (Get(m, "what"))
+                {
+                    case "min": WindowState = FormWindowState.Minimized; break;
+                    case "max": WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized; break;
+                    case "close": Close(); break;
+                    case "color":
+                        if (m["rgb"] is System.Collections.IEnumerable rgb) { var c = rgb.Cast<object>().Select(Convert.ToInt32).ToArray(); if (c.Length == 3) BackColor = Color.FromArgb(c[0] & 255, c[1] & 255, c[2] & 255); }
+                        break;
+                }
+                break;
             case "find": if (t != null) await Find(t, Get(m, "text"), Is(m, "back"), Is(m, "next")); break;
             case "cookies": Tell(new { ev = "cookies", id = Get(m, "id"), list = t == null ? new List<object>() : await Cookies(t, Get(m, "url"), Get(m, "site")) }); break;
             case "ads": ads = Is(m, "on"); break;
@@ -208,8 +262,8 @@ sealed class Window : Form
     void Arrange()
     {
         if (shown == null) return;
-        int y = full ? 0 : LogicalToDeviceUnits(top), side = full ? 0 : LogicalToDeviceUnits(right);
-        shown.View.Bounds = new Rectangle(0, y, Math.Max(50, ClientSize.Width - side), Math.Max(50, ClientSize.Height - y));
+        int y = full ? 0 : Padding.Top + LogicalToDeviceUnits(top), x = full ? 0 : LogicalToDeviceUnits(left), side = full ? 0 : LogicalToDeviceUnits(right);
+        shown.View.Bounds = new Rectangle(x, y, Math.Max(50, ClientSize.Width - x - side), Math.Max(50, ClientSize.Height - y));
     }
 
     Tab Make(string id, bool secret)
@@ -405,6 +459,14 @@ sealed class Window : Form
             catch (ArgumentException) { }
         }
         return all.Values.ToList();
+    }
+
+    async Task Forget(Tab t, string site)
+    {
+        if (site == "") return;
+        var jar = t.View.CoreWebView2.CookieManager;
+        foreach (var c in await jar.GetCookiesAsync("")) if (("." + c.Domain.TrimStart('.')).EndsWith("." + site, StringComparison.OrdinalIgnoreCase)) jar.DeleteCookie(c);
+        t.View.CoreWebView2.Reload();
     }
 
     async Task Clear()

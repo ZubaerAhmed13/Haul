@@ -20,8 +20,12 @@ try {
   sideHide()
   const n = tabs.length; go(cur, '%SITE%/popup'); await wait(3000); note('popups', tabs.length - n)
   go(cur, '%SITE%/ads'); await until(() => /Ads/.test(cur.title)); await wait(2500); note('ads', cur.title)
+  const first = tabs[0], other = add(); await wait(600)
+  if (MAC) { const b = document.querySelector('.tab').getBoundingClientRect(); native({ do: 'window', what: 'press', x: b.x + 60, y: b.y + 9 }); note('press', !!await until(() => cur === first, 4)) }
+  close(other); prefs.aside = true; aside(); await wait(500); note('aside', JSON.parse(placed).left); prefs.aside = false; aside()
   add({ priv: true }); go(cur, '%SITE%/who'); note('private', await until(() => /^Cookie/.test(cur.title) && cur.title)); const p = cur
   add(); go(cur, '%SITE%/who'); note('normal', await until(() => /^Cookie/.test(cur.title) && cur.title))
+  native({ do: 'forget', tab: cur.id, site: siteOf('%SITE%/') }); note('forgot', await until(() => /^Cookie/.test(cur.title) && !/member/.test(cur.title) && cur.title))
   close(p); go(cur, 'http://no-such-site.invalid/'); note('fail', !!await until(() => cur.failed))
   go(cur, '%SITE%/calls'); note('calls', await until(() => /^Calls/.test(cur.title) && cur.title))
   await api('settings', { vpn_only: true }); note('stopped', !!await until(() => S.allowed === false)); await wait(500); note('t1', Date.now())

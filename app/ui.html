@@ -356,6 +356,10 @@ function seconds(t) {
 const linksIn = t => [...new Set((t.match(/(https?:\/\/|magnet:\?)[^\s<>"]+/gi) || []).map(u => u.replace(/[),.;]+$/, m => u.includes('(') && m[0] === ')' ? m : '')))]
 
 /* finding */
+const POST = /^https?:\/\/(www\.)?instagram\.com\/([\w.]+\/)?(p|reels?|tv)\/[\w-]+/i
+const peeks = new Map()
+window.haulPeeked = (id, text) => { peeks.get(id)?.(text); peeks.delete(id) }
+const peek = url => new Promise(f => { const id = 'p' + Math.random().toString(36).slice(2); peeks.set(id, f); native.postMessage({ action: 'peek', id, url }); setTimeout(() => window.haulPeeked(id, null), 40000) })
 function grow() { const t = $('links'); t.style.height = '40px'; t.style.height = Math.min(190, t.scrollHeight) + 'px' }
 async function look(playlist, grab) {
   const text = $('links').value, urls = grab ? [grab.url] : linksIn(text)
@@ -373,11 +377,19 @@ async function look(playlist, grab) {
   let r
   try { r = await api('probe', { url: urls[0], playlist: playlist === true, ...(grab ? { ref: grab.ref, agent: grab.agent, cookies: grab.cookies, title: grab.title } : {}) }) }
   catch (e) { r = { error: { message: e.message } } }
+  // Instagram refuses the engine on a phone, but not a real browser. Haul has one.
+  let post = null
+  if (android && r.error && found === mine && POST.test(urls[0]) && !['private', 'vpn'].includes(r.error.code)) {
+    panel.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, 'Instagram refused at first. Haul now opens the post in its own browser.'))
+    if (post = await peek(urls[0])) try { r = await api('probe', { url: urls[0], page: post }) } catch (e) { r = { error: { message: e.message } } }
+    if (r.error) post = null
+  }
   $('look').disabled = false
   if (found !== mine) return
   // A stream that the browser has already seen can be downloaded, even if its versions stay unknown.
   if (r.error && grab?.ref && !['login', 'cookies', 'refused', 'drm'].includes(r.error.code)) r = { kind: 'video', unsure: true }
   Object.assign(found, r)
+  found.page = post
   if (grab) { if (grab.ref) Object.assign(found, { url: grab.ref, title: grab.title || r.title || 'Video', by: new URL(grab.url).hostname }); found.title ||= grab.title || 'Video' }
   if (r.kind === 'file' && grab?.ref) found.kind = 'video', found.whole = r.size
   if (r.qualities?.length) {
@@ -522,10 +534,10 @@ async function download() {
   if (f.kind === 'gallery') opts.picks = [...f.on].map(i => i + 1)
   if (c.at) opts.start_at = new Date(c.at) / 1000
   const items = f.batch ? f.batch.map(url => ({ url, kind: url.startsWith('magnet') ? 'torrent' : 'video' })) :
-    f.kind === 'gallery' ? [{ cookies: f.grab?.cookies, url: f.url, title: f.title, by: f.by, thumb: f.thumb, kind: 'gallery' }] :
-    f.entries ? f.entries.filter((_, i) => f.on.has(i)).map(e => ({ ...e, by: f.by, cookies: f.grab?.cookies })) :
-      f.grab ? [{ kind: f.kind || 'video', ...f.grab, title: f.title, thumb: f.thumb, duration: f.duration }] :
-      [{ url: f.url, title: f.title, by: f.by, thumb: f.thumb, duration: f.duration, kind: f.kind, size: f.kind === 'file' ? f.size : null }]
+    f.kind === 'gallery' ? [{ cookies: f.grab?.cookies, page: f.page, url: f.url, title: f.title, by: f.by, thumb: f.thumb, kind: 'gallery' }] :
+    f.entries ? f.entries.filter((_, i) => f.on.has(i)).map(e => ({ ...e, page: f.page, by: f.by, cookies: f.grab?.cookies })) :
+      f.grab ? [{ kind: f.kind || 'video', ...f.grab, page: f.page, title: f.title, thumb: f.thumb, duration: f.duration }] :
+      [{ page: f.page, url: f.url, title: f.title, by: f.by, thumb: f.thumb, duration: f.duration, kind: f.kind, size: f.kind === 'file' ? f.size : null }]
   const r = await api('add', { items, opts })
   if (f.batch || f.kind === 'video') api('settings', { mode: c.mode, res: f.qualities?.[0]?.res === c.res && c.res < S.settings.res ? S.settings.res : c.res, audio: c.audio, container: c.container, subs: c.subs, sponsor: c.sponsor }).catch(() => {})
   found = null; $('links').value = ''; grow(); draw(); if (SHEET) return over(true)
