@@ -2,7 +2,7 @@
 name: Android
 on:
   push:
-    branches: [main, next]
+    branches: [main, android]
     paths: ['app/**', 'android/**', 'tests/android_phone.py', 'tests/test_gate.py', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
