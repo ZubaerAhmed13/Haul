@@ -19,7 +19,7 @@ import urllib.parse
 from pathlib import Path
 
 PY, HERE = sys.argv[1], Path(__file__).resolve().parent
-APP = HERE.parent / 'app' / 'app.py'
+APP = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else HERE.parent / 'app' / 'app.py'
 ROOT = Path(tempfile.mkdtemp(prefix='haul sec '))
 DATA, OUT = ROOT / 'data', ROOT / 'out'
 DATA.mkdir()
@@ -187,7 +187,7 @@ clean = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')
 ENV = {**clean, 'HAUL_DATA': str(DATA), 'HAUL_NO_WINDOW': '1', 'HAUL_TEST_TUNNEL': str(tunnel), 'HAUL_TEST_DOH': f'127.0.0.1:{DOH}',
        'HAUL_TEST_CA': str(ROOT / 'c.pem'), 'HAUL_TEST_TOR': str(TOR)}
 (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False}))
-STRACE = shutil.which('strace')
+STRACE = shutil.which('strace') if sys.platform == 'linux' else None  # Git for Windows has another program of that name
 trace = ROOT / 'trace'
 proc = subprocess.Popen([*([STRACE, '-f', '-qq', '-e', 'trace=connect,sendto,sendmmsg', '-o', str(trace)] if STRACE else []), PY, '-s', str(APP)],
                         env=ENV, stderr=subprocess.DEVNULL)
@@ -195,6 +195,8 @@ for _ in range(100):
     time.sleep(0.2)
     if (DATA / 'port.json').exists():
         break
+if not (DATA / 'port.json').exists():
+    sys.exit(f'Haul did not start ({proc.poll()}): ' + ((DATA / 'haul.log').read_text(errors='replace') if (DATA / 'haul.log').exists() else 'no log'))
 info = json.loads((DATA / 'port.json').read_text())
 P, KEY = info['port'], info['token']
 time.sleep(1)
