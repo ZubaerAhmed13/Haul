@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive  # noqa: E402
 import net  # noqa: E402
+import phone  # noqa: E402
 import update  # noqa: E402
 import vault  # noqa: E402
 
@@ -49,9 +50,9 @@ def data_dir():
 DATA = data_dir()
 PARENT = os.getppid() if os.environ.get('HAUL_CHILD') else 0
 DEFAULTS = {
-    'folder': str(Path.home() / 'Downloads' / 'Haul'), 'parallel': 3, 'connections': 16, 'limit': 0,
+    'folder': os.environ.get('HAUL_FOLDER') or str(Path.home() / 'Downloads' / 'Haul'), 'parallel': 3, 'connections': 8 if phone.ON else 16, 'limit': 0,
     'sort': '', 'browser': '', 'proxy': '', 'tags': True, 'auto_update': True,
-    'window_on': False, 'window_from': '23:00', 'window_to': '07:00', 'clipboard': False, 'notify': False,
+    'window_on': False, 'window_from': '23:00', 'window_to': '07:00', 'clipboard': False, 'notify': phone.ON,
     'vpn_only': False, 'tor': False, 'forget': False, 'unpack': True, 'unpack_delete': False,
     'theme': '', 'mode': 'video', 'res': 1080, 'audio': 'mp3', 'container': 'mp4', 'subs': '', 'sponsor': False,
 }
@@ -140,6 +141,9 @@ def share_limit(limit, jobs):
 
 def ffmpeg_path():
     """A copy with the plain name, because other programs look for exactly that."""
+    if phone.ON:
+        phone.link_tools(DATA / 'bin')
+        return str(DATA / 'bin' / 'ffmpeg')
     if found := shutil.which('ffmpeg'):
         if not os.environ.get('HAUL_OWN_FFMPEG'):
             return found
@@ -215,7 +219,7 @@ def newer_engine():
 
 
 def python_exe():
-    exe = Path(sys.executable)
+    exe = Path(os.environ.get('HAUL_PYTHON') or sys.executable)
     return str(exe.with_name('python.exe')) if IS_WIN and exe.name.lower() == 'pythonw.exe' else str(exe)
 
 
@@ -224,8 +228,8 @@ def worker_env():
     home = Path(sys.executable).parent
     env['PATH'] = os.pathsep.join([str(home), str(home / 'Scripts'), env.get('PATH', '')])
     env.pop('PYTHONPATH', None)
-    if engine := newer_engine():
-        env['PYTHONPATH'] = str(engine)
+    if places := [str(p) for p in (newer_engine(), os.environ.get('HAUL_SITE')) if p]:
+        env['PYTHONPATH'] = os.pathsep.join(places)
     return env
 
 
@@ -287,7 +291,7 @@ class Haul:
                 f.unlink(missing_ok=True)
         self.vpn = net.vpn_ip()
         self.tor = net.tor_port() if self.settings['tor'] else None
-        self.offer, self.ui_seen = None, 0
+        self.offer, self.ui_seen, self.package = None, 0, None
         self.after, self.armed, self.finish_at = '', False, None  # what to do when everything is done; never kept
         self.newer, self.app_checked = None, read_json(DATA / 'engine.json', {}).get('app_checked', 0)
         self.news = update.after_start(DATA / 'update', VERSION)
@@ -795,7 +799,7 @@ class Haul:
             def report(part):
                 self.engine['busy'] = f"Downloading Haul {info['version']}, {part * 100:.0f}%"
             try:
-                if not IS_WIN:
+                if not IS_WIN and not phone.ON:
                     update.app_folder(HERE)  # says now, not after the download, if Haul can't be replaced
                 path = update.fetch(info, DATA / 'update', report, self.proxy('updates'))
                 self.engine['busy'] = 'Installing the new Haul'
@@ -804,6 +808,9 @@ class Haul:
                 for j in running:
                     self.halt(j, 'queued')  # they carry on in the new version
                 self.save()
+                if phone.ON:
+                    self.package = str(path)  # Android asks you, checks the signature and restarts Haul
+                    return ''
                 if IS_WIN:
                     update.install_windows(path)
                 else:
@@ -888,6 +895,7 @@ class Haul:
             j.update(status='queued', task='unpack', force=True, tries=0, note='')
         elif action in ('open', 'reveal'):
             self.reveal(j, action)
+            return {'path': j['path']}
         elif action == 'hash':
             path = self.path_of(j)
             if not os.path.isfile(path):
@@ -911,6 +919,8 @@ class Haul:
 
     def reveal(self, j, action):
         path = self.path_of(j)
+        if phone.ON:
+            return  # the app shows it
         media = re.search(r'\.(mp4|mkv|webm|mov|m4v|avi|mp3|m4a|opus|ogg|flac|wav|aac|jpe?g|png|gif|webp|pdf|txt)$', path, re.I)
         if action == 'open' and media:
             os.startfile(path) if IS_WIN else subprocess.Popen(['open' if IS_MAC else 'xdg-open', path])
@@ -985,13 +995,21 @@ class Haul:
             if PACKAGED:
                 fresh = DATA / 'engine-new'
                 shutil.rmtree(fresh, ignore_errors=True)
-                r = self.installer('--target', str(fresh), '--only-binary', ':all:', 'yt-dlp[default]', 'gallery-dl')
-                if not r.returncode and engine_version(fresh):
+                if phone.ON:
+                    try:
+                        phone.fetch_engine(fresh, self.proxy('engine'), worker_env())
+                    except Exception as e:
+                        print('Engine update:', repr(e), file=sys.stderr)
+                        return '' if quiet else str(e) if isinstance(e, RuntimeError) else 'The update failed. Check your internet connection.'
+                    r = None
+                else:
+                    r = self.installer('--target', str(fresh), '--only-binary', ':all:', 'yt-dlp[default]', 'gallery-dl')
+                if not (r and r.returncode) and engine_version(fresh):
                     shutil.rmtree(DATA / 'engine', ignore_errors=True)
                     os.replace(fresh, DATA / 'engine')
             else:
                 r = self.installer('-U', 'yt-dlp[default]', 'gallery-dl')
-            if r.returncode:
+            if r and r.returncode:
                 print(r.stderr, file=sys.stderr)
                 return '' if quiet else 'The update failed. Check your internet connection.'
             now = version()
@@ -999,10 +1017,13 @@ class Haul:
         return self.background('Updating the download engine', work)
 
     def torrents_on(self):
-        return (DATA / 'torrent-engine' / 'libtorrent').is_dir()
+        return (DATA / 'torrent-engine' / ('on' if phone.ON else 'libtorrent')).is_dir()
 
     def enable_torrents(self):
         def work():
+            if phone.ON:
+                (DATA / 'torrent-engine' / 'on').mkdir(parents=True, exist_ok=True)
+                return 'Torrents are on.'
             r = self.installer('--target', str(DATA / 'torrent-engine'), '--only-binary', ':all:', 'libtorrent')
             if r.returncode:
                 print(r.stderr, file=sys.stderr)
@@ -1020,6 +1041,18 @@ class Haul:
         s['vpn_only'] = self.settings['vpn_only'] or self.settings['tor']
         return {'jobs': jobs, 'settings': s, 'protected': self.protected(), 'extension': self.extension_version, 'version': VERSION}
 
+    def brief(self):
+        """For the notification on a phone, which must not disturb what the window is waiting for."""
+        with self.lock:
+            now = [j for j in self.jobs if j['status'] in ACTIVE]
+            rest = sum(j['status'] in ('queued', 'waiting') for j in self.jobs)
+            ended = [{'id': j['id'], 'title': j['title'], 'path': j.get('path'), 'ok': j['status'] == 'done'}
+                     for j in self.jobs if j['status'] in ('done', 'error')][:200]
+        known = [j for j in now if j['total']]
+        return {'running': [j['title'] for j in now], 'waiting': rest, 'speed': sum(j['speed'] or 0 for j in now),
+                'done': sum(j['done'] or 0 for j in known), 'total': sum(j['total'] for j in known), 'ended': ended,
+                'blocked': not self.allowed(), 'busy': self.engine['busy'], 'notify': self.settings['notify']}
+
     def take_offer(self, url):
         """The browser asks to show a page's downloads in Haul. The link is only filled in; you decide."""
         url = self.check_url(url)
@@ -1032,6 +1065,7 @@ class Haul:
     def state(self):
         self.last_seen = self.ui_seen = time.time()
         offer, self.offer = self.offer, None
+        package, self.package = self.package, None
         s = self.settings
         with self.lock:
             hide = ('tmp', 'torrent', 'front', 'force', 'cookies')
@@ -1040,9 +1074,9 @@ class Haul:
             free = shutil.disk_usage(next(p for p in (Path(s['folder']), *Path(s['folder']).parents) if p.exists())).free
         except (OSError, StopIteration):
             free = None
-        return {'jobs': jobs, 'settings': s, 'free': free, 'os': 'win' if IS_WIN else 'mac' if IS_MAC else 'linux',
+        return {'jobs': jobs, 'settings': s, 'free': free, 'os': 'android' if phone.ON else 'win' if IS_WIN else 'mac' if IS_MAC else 'linux',
                 'engine': {**self.engine, 'version': version(), 'torrents': self.torrents_on()},
-                'vpn': bool(self.vpn), 'tor': bool(self.tor), 'offer': offer,
+                'vpn': bool(self.vpn), 'tor': bool(self.tor), 'offer': offer, 'package': package,
                 'newer': self.newer and self.newer['version'], 'news': self.news, 'after': self.after,
                 'finish_in': max(0, round(self.finish_at - time.time())) if self.finish_at else None, 'protected': self.protected(), 'signed': self.signed_in(),
                 'extension': self.extension_version, 'browsers': list(self.browsers), 'connected': self.connected,
@@ -1151,6 +1185,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/state' and (rank := self.rank()):
             self.haul.saw_extension(self.headers.get('X-Haul-Extension'))
             return self.reply(200, self.haul.state() if rank == 2 else self.haul.small_state())
+        if path == '/api/brief' and self.rank() == 2:
+            return self.reply(200, self.haul.brief())
         self.reply(404, {'error': 'Not found'})
 
     def do_OPTIONS(self):

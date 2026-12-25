@@ -454,7 +454,7 @@ def base_opts(spec):
         'logger': Log(), 'noprogress': True, 'color': 'never', 'noplaylist': not spec.get('playlist'),
         'socket_timeout': 20, 'retries': 10, 'fragment_retries': 10, 'extractor_retries': 3,
         'file_access_retries': 5, 'cachedir': os.path.join(spec['data'], 'cache'),
-        'js_runtimes': {'deno': {}, 'node': {}},
+        'js_runtimes': {'quickjs': {'path': os.environ['HAUL_QJS']}} if os.environ.get('HAUL_QJS') else {'deno': {}, 'node': {}},
     }
     if spec.get('ffmpeg'):
         opts['ffmpeg_location'] = spec['ffmpeg']
@@ -1132,6 +1132,15 @@ def download(spec):
 
 
 def download_torrent(spec):
+    if os.environ.get('HAUL_ARIA2C'):
+        import phone
+        if not os.path.isdir(os.path.join(spec['data'], 'torrent-engine', 'on')):
+            raise RuntimeError('TORRENT_OFF')
+        if spec['settings'].get('proxy') and not spec.get('bind'):
+            raise RuntimeError('TORRENT_PROXY')
+        folder = target_folder(spec, 'torrent', '', '')
+        os.makedirs(folder, exist_ok=True)
+        return phone.torrent(spec, folder, emit, LIMIT)
     sys.path.insert(0, os.path.join(spec['data'], 'torrent-engine'))
     try:
         import libtorrent as lt

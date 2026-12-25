@@ -1,12 +1,18 @@
-| Your computer | Download |
+| Your device | Download |
 |---|---|
 | Mac with an M1 chip or newer | `Haul-Mac-Apple-silicon.dmg` |
 | Older Mac with an Intel chip | `Haul-Mac-Intel.dmg` |
 | Windows 10 or 11 | `Haul-Windows-Setup.exe` |
+| Android phone or tablet, Android 8 or newer | `Haul-Android.apk` |
 
 **Mac:** open the file and drag Haul to Applications. The first time, macOS blocks it because it isn't registered with Apple: click Done, then open System Settings > Privacy & Security and click Open Anyway.
 
 **Windows:** open the file. If "Windows protected your PC" appears, click More info, then Run anyway.
+
+**Android:** open the file on the phone. Android asks once whether your browser may install apps: allow it, then go back and tap Install. If Play Protect warns that it doesn't know the app, that is because it isn't from the Play Store.
+
+**New in 1.4**
+- Haul for Android 8 and newer: the same engine with a phone layout, a built-in browser with tabs that finds videos while you watch, ad blocking, Share to Haul, downloads in the background, torrents, and the same VPN and Tor protection
 
 **New in 1.3**
 - Unpacks ZIP and other archives after downloading

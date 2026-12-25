@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#E6EDF5</color><color name="ink">#0F2A4D</color><color name="deck">#FFFFFF</color><color name="soft">#4A617F</color>
+    <color name="bar">#123A6B</color><color name="buoy">#FF6F91</color><color name="buoy_ink">#30081A</color>
+    <style name="Haul" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">#123A6B</item>
+        <item name="android:colorAccent">#1C5FB0</item>
+        <item name="android:statusBarColor">#123A6B</item>
+        <item name="android:navigationBarColor">@color/ground</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27" xmlns:tools="http://schemas.android.com/tools">true</item>
+        <item name="android:dialogCornerRadius" tools:targetApi="28" xmlns:tools="http://schemas.android.com/tools">20dp</item>
+        <item name="android:windowBackground">@color/ground</item>
+    </style>
+</resources>

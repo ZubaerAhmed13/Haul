@@ -67,7 +67,7 @@ def is_tunnel(ip):
 
 def vpn_ip():
     """The address of the VPN if all traffic goes through one, otherwise None."""
-    if test := os.environ.get('HAUL_TEST_TUNNEL'):  # the automatic tests switch a pretend VPN on and off
+    if test := os.environ.get('HAUL_TUNNEL') or os.environ.get('HAUL_TEST_TUNNEL'):  # Android tells the app; tests pretend
         try:
             with open(test, encoding='utf-8') as f:
                 return f.read().strip() or None

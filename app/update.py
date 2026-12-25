@@ -59,6 +59,8 @@ def numbers(version):
 
 
 def wanted_file():
+    if os.environ.get('HAUL_ANDROID'):
+        return 'Haul-Android.apk'
     if sys.platform == 'darwin' or TEST and os.environ.get('HAUL_TEST_AS') == 'mac':
         return 'Haul-Mac-Apple-silicon.dmg' if platform.machine() == 'arm64' or TEST else 'Haul-Mac-Intel.dmg'
     return 'Haul-Windows-Setup.exe'

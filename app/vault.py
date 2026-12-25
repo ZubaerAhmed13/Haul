@@ -10,6 +10,7 @@ import threading
 MARK = b'HAUL1'
 NAME = 'Haul sign-ins'
 SECURITY = os.environ.get('HAUL_TEST_SECURITY') or '/usr/bin/security'
+HANDED = os.environ.pop('HAUL_KEY', '')  # on Android the phone's key store keeps it and the app hands it over at the start
 KEYCHAIN = sys.platform == 'darwin' or bool(os.environ.get('HAUL_TEST_SECURITY'))
 
 
@@ -53,7 +54,7 @@ class Vault:
     def key(self):
         with self.lock:
             if not self._key:
-                self._key = self.keychain() if KEYCHAIN else self.from_file()
+                self._key = bytes.fromhex(HANDED) if HANDED else self.keychain() if KEYCHAIN else self.from_file()
             return self._key
 
     def keychain(self):

@@ -3,3 +3,7 @@ dist/
 shots/
 __pycache__/
 .DS_Store
+android/build/
+android/app/build/
+android/.gradle/
+android/app/src/main/assets/haul.zip

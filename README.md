@@ -1,6 +1,6 @@
 # Haul
 
-A video and file downloader for Mac and Windows. Paste a link, choose the quality, download.
+A video and file downloader for Mac, Windows and Android. Paste a link, choose the quality, download.
 
 **[Get the newest version](../../releases/latest)**
 
@@ -16,6 +16,7 @@ A video and file downloader for Mac and Windows. Paste a link, choose the qualit
 - Finds and installs its own new versions (works while this repository is public)
 - Playlists, MP3, subtitles, clips, speed limits, download hours, sorting into folders
 - Torrents, switched off until you turn them on
+- **On Android:** a browser with tabs and an ad blocker that shows a Download button when a page plays a video, Share to Haul from any app, and downloads that carry on in the background
 
 Download only what is yours or what you have permission to keep. Copy-protected (DRM) video can't be downloaded.
 
@@ -33,6 +34,8 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 | `app/grab.js` | Watches which videos a page loads, for the browser window |
 | `app/ui.html` | The interface |
 | `mac/`, `windows/` | Mac app and Windows installer |
+| `app/phone.py` | What is different on Android: torrents and engine updates |
+| `android/` | The Android app: starts the engine, shows the phone layout, and has the browser |
 | `tests/` | Runs the finished app against a local test server |
 
 ## Security
@@ -44,9 +47,15 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 - Archives are checked before unpacking, and updates are checked against the fingerprint GitHub publishes.
 - `tests/test_security.py` attacks a running Haul in all these ways.
 
-What no app can do: make you invisible. A site where you sign in knows your account, a VPN company sees your connection, and your provider can see that you use a VPN or Tor. The app is not registered with Apple or Microsoft and has not been audited by anyone else.
+On Android, while "Only through my VPN" is on, the built-in browser has no connection of its own: everything goes through a gate inside Haul that can only send from the VPN's address (`android/.../Gate.kt`). `tests/android_phone.py` switches a VPN off eight times while pages load and checks that nothing reaches the website. For protection of the whole phone, also use Android's own "Block connections without VPN".
 
-Every change to `main` builds and tests both versions. To publish a new version, raise the number in `app/VERSION`, then create a release on GitHub with the same number as its tag, such as `v1.0.1`. The Mac and Windows files are attached a few minutes later.
+On Android, the built-in browser tells every website the neutral name `app.hl.browser`; Android offers no way to switch that off. Downloads themselves do not carry it.
+
+What no app can do: make you invisible. A site where you sign in knows your account, a VPN company sees your connection, and your provider can see that you use a VPN or Tor. The app is not registered with Apple, Microsoft or Google and has not been audited by anyone else.
+
+Every change to `main` builds and tests both versions. To publish a new version, raise the number in `app/VERSION`, then create a release on GitHub with the same number as its tag, such as `v1.0.1`. The files are attached 10 to 30 minutes later. If GitHub has no free Mac, only the Mac files are missing: open Actions, choose the run and click Re-run failed jobs.
+
+The Android file is signed with the key in `android/haul.p12`, which is locked with the password in the repository secret `ANDROID_KEY_PASSWORD`. Without exactly this key, phones refuse updates, so keep the password safe.
 
 Build it on your own Mac: double-click "Install on this Mac". It uses Apple's free Command Line Tools and needs no GitHub build.
 
@@ -54,4 +63,4 @@ Run it from the source: `pip install -r app/requirements.txt`, then `python app/
 
 ## Built with
 
-yt-dlp, gallery-dl (GPL 2.0), FFmpeg, Deno, curl_cffi and Python, plus libtorrent if you turn torrents on. Each has its own licence. The fonts are Instrument Sans and Bricolage Grotesque (SIL Open Font License, see `app/fonts`).
+yt-dlp, gallery-dl (GPL 2.0), FFmpeg, Deno, curl_cffi and Python, plus libtorrent if you turn torrents on. On Android, Python, FFmpeg, QuickJS and aria2 come from [youtubedl-android](https://github.com/yausername/youtubedl-android) (GPL 3.0), so the Android app as a whole is under the GPL 3.0. Each part has its own licence. The fonts are Instrument Sans and Bricolage Grotesque (SIL Open Font License, see `app/fonts`).
