@@ -59,6 +59,7 @@ def shot(name):
 subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:d=6', '-f', 'lavfi', '-i', 'sine=440:d=6', '-shortest', '-c:v', 'libx264',
                 '-c:a', 'aac', '-movflags', '+faststart', 'clip.mp4'], cwd=M, check=True)
 subprocess.run(['ffmpeg', '-v', 'error', '-i', 'clip.mp4', '-c', 'copy', '-hls_time', '2', 'live.m3u8'], cwd=M, check=True)
+subprocess.run(['ffmpeg', '-v', 'error', '-i', 'clip.mp4', '-vn', '-c', 'copy', 'song.m4a'], cwd=M, check=True)
 (M / 'big.bin').write_bytes(os.urandom(40_000_000))
 (M / 'huge.bin').write_bytes(os.urandom(90_000_000))
 with zipfile.ZipFile(M / 'photos.zip', 'w') as z:
@@ -76,7 +77,7 @@ class Web(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split('?')[0].strip('/')
         seen.append((path, dict(self.headers)))
-        pages = {'page': '<title>Test page</title><h1>A page with a video</h1><video src="/clip.mp4" controls muted autoplay width=300></video><br><a href="/file" style="font-size:40px">GET THE FILE</a>'
+        pages = {'page': '<title>Test page</title><h1>A page with a video</h1><audio src="/song.m4a" controls preload="auto"></audio><br><a href="/file" style="font-size:40px">GET THE FILE</a>'
                          '<script>document.cookie="member=yes";fetch("/live.m3u8");var i=new Image;i.src="http://ads.doubleclick.net:8099/ad.png";document.title="Calls: "+typeof RTCPeerConnection</script>'}
         if path in pages:
             return self.give(pages[path].encode(), 'text/html')
@@ -112,6 +113,7 @@ class Web(BaseHTTPRequestHandler):
 
 
 ThreadingHTTPServer.daemon_threads = True
+ThreadingHTTPServer.handle_error = lambda *a: None
 threading.Thread(target=ThreadingHTTPServer(('0.0.0.0', 8099), Web).serve_forever, daemon=True).start()
 B = 'http://10.0.2.2:8099'
 
@@ -228,7 +230,7 @@ if SDK <= 29:
     sh(f'pm grant {PKG} android.permission.WRITE_EXTERNAL_STORAGE')
 sh('logcat -c')
 t0 = time.time()
-sh(f'am start -W -n {PKG}/.MainActivity')
+sh(f'am start -W -n {WINDOW}')
 started = connect()
 check('the app starts and its engine runs', started)
 if not started:
@@ -292,7 +294,7 @@ try:
     check('and stops using the battery', 'isForeground=true' not in sh(f'dumpsys activity services {PKG}') and 'haul:downloads' not in sh('dumpsys power | grep -i "wake_lock.*haul"', ok=False))
 
     print('-- from other apps')
-    sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Look {B}/clip.mp4?shared' -n {PKG}/.MainActivity")
+    sh(f"am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Look {B}/clip.mp4?shared' -n {WINDOW}")
     time.sleep(6)
     shot('4-shared')
     check('a shared link is looked up', 'shared' in (window("document.getElementById('links').value") or '') and window("!!document.querySelector('#panel .foot .main')"), window("document.getElementById('panel').innerText"))
@@ -301,7 +303,7 @@ try:
     j = wait(api('state')['jobs'][0]['id'])
     check('and downloaded with one tap', j['status'] == 'done' and 'shared' in j['url'], j)
     n = len(api('state')['jobs'])
-    sh(f"am start -W -a android.intent.action.VIEW -d '{B}/big.bin?sneaky' -n {PKG}/.MainActivity")
+    sh(f"am start -W -a android.intent.action.VIEW -d '{B}/big.bin?sneaky' -n {WINDOW}")
     time.sleep(3)
     check('a link from another app waits for your tap', len(api('state')['jobs']) == n and 'sneaky' in window("document.getElementById('links').value"))
     sh('input keyevent BACK')
@@ -320,10 +322,10 @@ try:
     shot('6-page')
     head = next((h for p, h in seen if p == 'page'), {})
     print('what the website sees:', head)
-    check('websites are not told that this is Haul', head and not [k for k in head if k.lower() == 'x-requested-with'] and 'haul' not in json.dumps(head).lower() and '; wv' not in head.get('User-Agent', ''), head)
+    check('websites are not told who you are or that this is Haul', head and not re.search('haul|zubaer', json.dumps(head), re.I) and '; wv' not in head.get('User-Agent', ''), head)
     title = window('document.title', '/page')
     check('no video calls that could tell your real address', title == 'Calls: undefined', title)
-    check('finds the video and the stream', tap(r'Download \(\d+\)'))
+    check('finds the sound and the stream', tap(r'Download \(2\)'))
     time.sleep(2)
     shot('7-found')
     check('lists the stream', tap(r'live\.m3u8'))
@@ -355,7 +357,7 @@ try:
     asked = [p for p, h in seen]
     check('strictest settings download nothing without a VPN', job(k)['status'] == 'queued', job(k))
     seen.clear()
-    sh(f'am start -n {PKG}/.MainActivity')
+    sh(f'am start -n {WINDOW}')
     window("document.getElementById('t-browse').onclick()")
     time.sleep(2)
     check('and the browser stays shut', not seen and 'BrowserActivity' not in sh('dumpsys activity activities | grep -i topResumed'), seen)
@@ -372,7 +374,7 @@ try:
     time.sleep(3)
     left = [x for x in sh('ps -A -o PID,NAME,ARGS').splitlines() if 'libpython' in x or 'libffmpeg' in x]
     check('nothing keeps running when Haul is gone', not left, left)
-    sh(f'am start -W -n {PKG}/.MainActivity')
+    sh(f'am start -W -n {WINDOW}')
     t0 = time.time()
     check('starts again', connect())
     print(f'later start took {time.time() - t0:.0f} s')
@@ -409,7 +411,7 @@ try:
     j = wait(add('https://www.youtube.com/watch?v=jNQXAC9IVRw', mode='video', res=240), 200)
     print('INFO YouTube download', j['status'], j.get('path'), (j.get('error') or {}).get('message'))
     api('settings', {'theme': 'dark'})
-    sh(f'am start -n {PKG}/.MainActivity')
+    sh(f'am start -n {WINDOW}')
     time.sleep(3)
     shot('9-dark')
     mem = re.findall(r'TOTAL PSS:\s+(\d+)', sh(f'dumpsys meminfo {PKG}'))
