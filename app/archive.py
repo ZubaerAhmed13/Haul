@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 IS_WIN = os.name == 'nt'
+PLAIN = IS_WIN or bool(os.environ.get('HAUL_ANDROID'))  # no links and no permissions in the download folder
 SINGLE = re.compile(r'\.(zip|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz)|7z|rar)$', re.I)
 PART = re.compile(r'\.(part\d+\.rar|(zip|7z|rar)\.\d{3})$', re.I)
 MAX_FILES = 200_000
@@ -67,14 +68,14 @@ def unpack_zip(path, target):
                     if left < 0:
                         raise Problem('This archive is damaged, so Haul did not unpack it.')
                     dst.write(chunk)
-            if not IS_WIN and mode & 0o111:
+            if not PLAIN and mode & 0o111:
                 out.chmod(0o755)
         # Links come last, so nothing can be written through one.
         for out, goal in links:
             end = os.path.normpath(os.path.join(os.path.dirname(os.path.relpath(out, target)), goal))
             if goal.startswith(('/', '\\')) or os.path.isabs(goal) or end.startswith('..'):
                 raise Problem('This archive tries to write outside its folder, so Haul did not unpack it.')
-            if not IS_WIN and not out.exists():
+            if not PLAIN and not out.exists():
                 out.symlink_to(goal)
 
 
@@ -152,6 +153,9 @@ def unpack(path, work, unique):
     except (zipfile.BadZipFile, tarfile.TarError, EOFError, NotImplementedError, UnicodeError, ValueError, RuntimeError) as e:
         print(repr(e), file=sys.stderr)
         raise Problem('This archive is damaged, or of a kind Haul cannot open.') from None
+    except OSError as e:
+        print(repr(e), file=sys.stderr)
+        raise Problem('This archive could not be unpacked here.') from None
     finally:
         if not done:
             shutil.rmtree(target, ignore_errors=True)
