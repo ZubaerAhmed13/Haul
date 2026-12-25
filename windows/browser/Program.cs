@@ -178,7 +178,7 @@ sealed class Window : Form
         switch (Get(m, "do"))
         {
             case "open": t = Make(id, Is(m, "priv")); await t.Ready; break;
-            case "go": if (t != null && IsWeb(Get(m, "url"))) { try { t.View.CoreWebView2.Navigate(Get(m, "url")); } catch (ArgumentException) { Tell(new { ev = "fail", tab = id, text = "This is not a valid address." }); } } break;
+            case "go": if (t != null && IsWeb(Get(m, "url"))) { try { t.View.CoreWebView2.Navigate(Get(m, "url")); t.View.Focus(); } catch (ArgumentException) { Tell(new { ev = "fail", tab = id, text = "This is not a valid address." }); } } break;
             case "back": t?.View.CoreWebView2.GoBack(); break;
             case "forward": t?.View.CoreWebView2.GoForward(); break;
             case "reload": t?.View.CoreWebView2.Reload(); break;
@@ -243,9 +243,20 @@ sealed class Window : Form
             foreach (var pattern in new[] { $"*://{host}/*", $"*://*.{host}/*" })
                 core.AddWebResourceRequestedFilter(pattern, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
         Step("filters " + t.Id);
+        // Players ask for a video file without its answer being announced, so the request itself has to do.
+        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Media, CoreWebView2WebResourceRequestSourceKinds.All);
+        var wall = new HashSet<string>(hosts, StringComparer.OrdinalIgnoreCase);
         core.WebResourceRequested += (_, e) =>
         {
-            if (ads && e.ResourceContext != CoreWebView2WebResourceContext.Document) e.Response = pages.CreateWebResourceResponse(null, 403, "Blocked", "");
+            if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var u)) return;
+            var host = u.Host;
+            while (ads && e.ResourceContext != CoreWebView2WebResourceContext.Document && host.Contains("."))
+            {
+                if (wall.Contains(host)) { e.Response = pages.CreateWebResourceResponse(null, 403, "Blocked", ""); return; }
+                host = host.Substring(host.IndexOf('.') + 1);
+            }
+            if (e.ResourceContext == CoreWebView2WebResourceContext.Media && IsWeb(e.Request.Uri))
+                Tell(new { ev = "found", tab = t.Id, url = e.Request.Uri, type = "", size = 0, @ref = e.Request.Headers.Contains("Referer") ? e.Request.Headers.GetHeader("Referer") : "" });
         };
         core.BasicAuthenticationRequested += (_, e) =>
         {
