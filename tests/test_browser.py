@@ -122,6 +122,16 @@ def boot(**more):
     raise SystemExit('Haul did not start: ' + (DATA / 'haul.log').read_text()[-2000:])
 
 
+def stop():
+    """Like "Quit Haul", so that it can tidy up."""
+    try:
+        api('quit', {})
+    except OSError:
+        pass
+    haul.wait(30)
+    (DATA / 'port.json').unlink(missing_ok=True)
+
+
 haul, info = boot()
 open_ = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
@@ -178,7 +188,7 @@ for what in ('CONNECT nonsense:99999 HTTP/1.1', 'CONNECT a b HTTP/1.1', 'GET ftp
     check(f'gate refuses {what[:34]!r}', '200' not in answer.split('\r\n')[0], answer[:200])
 
 # only through the VPN
-haul.terminate(), haul.wait(20)
+stop()
 # "127.0.0.2" is the address of the pretend VPN; the site sees who calls
 TUNNEL.write_text('127.0.0.2')
 haul, info = boot(vpn_only=True)
@@ -220,13 +230,13 @@ TUNNEL.unlink()
 time.sleep(1.5)
 check('the interface knows that nothing may leave', api('state?quiet')['allowed'] is False)
 check('no way out without the VPN', through('example.com', 443).startswith('no'))
-haul.terminate(), haul.wait(20)
+stop()
 haul, info = boot(tor=True)
 time.sleep(1)
 check('Tor: goes through it, by name', through('some-site.example', 80) == 'onion' and asked[-1][0] == 'some-site.example', asked)
 check('Tor: a route of its own', b'browser' in asked[-1][1], asked)
 check('Tor: the home network is out of reach', through('192.168.1.1', 80).startswith('no') and through('localhost', port).startswith('no'))
-haul.terminate(), haul.wait(20)
+stop()
 haul, info = boot()
 
 # bookmarks and history
@@ -239,10 +249,10 @@ check('a sign-in from the browser is known', api('state')['signed'] == ['example
 check('and none without cookies', 'status' in api('signin', {'site': 'other.org', 'cookies': []}))
 api('signout', {})
 check('sign out', api('state')['signed'] == [])
-haul.terminate(), haul.wait(20)
+stop()
 haul, info = boot(forget=True)
 check('bookmarks survive a restart', len(api('shelf').get('marks', [])) == 1, api('shelf'))
-haul.terminate(), haul.wait(20)
+stop()
 haul, info = boot()
 check('"forget" erases the history, not the bookmarks', api('shelf').get('history') == [] and len(api('shelf')['marks']) == 1, api('shelf'))
 

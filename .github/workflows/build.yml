@@ -89,13 +89,14 @@ jobs:
         shell: pwsh
         env: {PYTHONUTF8: '1'}
         run: '$py = "$env:HAUL_DIR\python\python.exe"; & $py -B tests\test_archive.py; if ($LASTEXITCODE) { exit 1 }; & $py -B tests\test_vault.py; if ($LASTEXITCODE) { exit 1 }; python tests\test_security.py $py "$env:HAUL_DIR\app\app.py"'
+      - name: The way out of the browser
+        shell: pwsh
+        env: {PYTHONUTF8: '1'}
+        run: python tests\test_browser.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --gate
       - name: Haul's browser
         shell: pwsh
         env: {PYTHONUTF8: '1'}
-        run: |
-          python tests\test_browser.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --gate; if ($LASTEXITCODE) { exit 1 }
-          pip install -q playwright pillow
-          python tests\win_browser.py $env:HAUL_DIR shots
+        run: pip install -q playwright pillow; python tests\win_browser.py $env:HAUL_DIR shots
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*.exe, compression-level: 0}
       - uses: actions/upload-artifact@v4

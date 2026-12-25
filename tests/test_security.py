@@ -271,7 +271,8 @@ try:
     small = json.loads(text)['token']
     check('it gets its own key', code == 200 and small != KEY)
     check('the old extension still connects, also only with the small key', raw('GET', '/', {'X-Haul-Extension': 'Chrome 1.1.0'})[1] == f"TOKEN = '{small}'")
-    denied = {p: api(p, {}, small)['http'] for p in ('settings', 'job', 'all', 'quit', 'update', 'haul', 'ticket', 'pick-folder', 'torrents', 'probe', 'after', 'torrent-file')}
+    denied = {p: api(p, {}, small)['http'] for p in ('settings', 'job', 'all', 'quit', 'update', 'haul', 'ticket', 'pick-folder', 'torrents', 'probe', 'after', 'torrent-file', 'shelf', 'browse', 'signin', 'signout')}
+    denied['read shelf'] = raw('GET', '/api/shelf', {'X-Token': small})[0] if raw('GET', '/api/shelf', {'X-Token': small})[0] != 404 else 403
     check('it cannot change or control anything', set(denied.values()) == {403}, denied)
     tunnel.write_text('127.0.0.2')
     time.sleep(1.5)
@@ -280,6 +281,18 @@ try:
     api('add', {'items': [{'url': f'http://site.test:{PORT}/clip.mp4?browser'}], 'opts': {}}, small)
     seen = api('state', key=small)
     check('it sees only its own downloads', [j['url'][-8:] for j in seen['jobs']] == ['?browser'] and str(OUT) not in json.dumps(seen), seen)
+    mine = seen['jobs'][0]['id']
+    check('it cannot control other downloads', all(api('control', {'id': own, 'action': a}, small)['http'] == 400 for a in ('pause', 'resume', 'remove', 'reveal')))
+    check('nor do more than pause, continue, cancel and show', all(api('control', {'id': mine, 'action': a}, small)['http'] == 400 for a in ('delete', 'open', 'link', 'log', 'hash', 'limit', 'unpack', 'front')))
+    sly = {'fmt': "137/../../x", 'lang': "en]/b[height>1", 'name': '../../../evil\n', 'res': 720}
+    api('add', {'items': [{'url': f'http://site.test:{PORT}/clip.mp4?sly', 'torrent': '/etc/passwd'}], 'opts': sly}, small)
+    j = next(j for j in api('state')['jobs'] if j['url'].endswith('?sly'))
+    check('odd version numbers and languages are dropped', 'fmt' not in j['opts'] and 'lang' not in j['opts'], j['opts'])
+    j = wait(j['id'])
+    check('a file name cannot leave the folder', j['status'] == 'done' and Path(j['path']).resolve().parent == Path(OUT).resolve(), j)
+    before = len(router_seen)
+    look = api('versions', {'url': f'http://127.0.0.1:{ROUTER}/reboot', 'ref': f'http://site.test:{PORT}/page'}, small)
+    check('looking up versions cannot reach your home network for a website', len(router_seen) == before and 'error' in look, (look, router_seen))
     check('it cannot add a sign-in to others', api('cookies', {'id': own, 'cookies': []}, small)['http'] == 400)
 
     print('-- inside the VPN')
