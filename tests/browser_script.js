@@ -16,7 +16,7 @@ try {
   const b = [...doc().querySelectorAll('.pick button')].find(x => /180p/.test(x.textContent)); b?.click(); doc().querySelector('.foot .main')?.click()
   note('job', await until(() => side === 'loads' && S.jobs[0] && { res: S.jobs[0].opts.res, ref: S.jobs[0].opts.referer, title: S.jobs[0].title }))
   sideHide()
-  go(cur, '%SITE%/file'); note('file', await until(() => doc()?.querySelector('h2')?.textContent === 'report.zip' && 'report.zip') || doc()?.body.innerText)
+  go(cur, '%SITE%/file'); note('file', await until(() => /report\.zip/.test(doc()?.getElementById('panel')?.innerText) && 'report.zip') || doc()?.body.innerText)
   sideHide()
   const n = tabs.length; go(cur, '%SITE%/popup'); await wait(3000); note('popups', tabs.length - n)
   go(cur, '%SITE%/ads'); await until(() => /Ads/.test(cur.title)); await wait(2500); note('ads', cur.title)

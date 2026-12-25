@@ -1,5 +1,6 @@
 """The test website for Haul's browser on Mac and Windows, and what a good result looks like."""
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,16 +36,23 @@ class Site(BaseHTTPRequestHandler):
         pass
 
 
-site = ThreadingHTTPServer(('127.0.0.1', 0), Site)
+def own_address():
+    """The address of this computer in its network. Systems treat 127.0.0.1 specially, so it would prove nothing about the gate."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(('1.1.1.1', 53))
+        return s.getsockname()[0]
+
+
+site = ThreadingHTTPServer(('0.0.0.0', 0), Site)
 threading.Thread(target=site.serve_forever, daemon=True).start()
-base = f'http://127.0.0.1:{site.server_address[1]}'
+base = f'http://{own_address()}:{site.server_address[1]}'
 script = (Path(__file__).resolve().parent / 'browser_script.js').read_text(encoding='utf-8').replace('%SITE%', base)
 
 
 def judge(text):
     """Prints every check and returns the failed ones."""
     got = json.loads(text) if text.startswith('{') else {'error': text}
-    print(json.dumps(got, indent=1))
+    print(base, json.dumps(got, indent=1))
     bad = []
 
     def check(name, good):
