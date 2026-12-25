@@ -19,6 +19,12 @@ class TestVpn : VpnService() {
 
 class TestSwitch : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val what = intent.getStringExtra("vpn")
+        if (what == "pretend" || what == "honest") {
+            Engine.pretendVpn = what == "pretend"
+            Engine.lookAtNetwork()
+            return
+        }
         VpnService.prepare(context)  // the test has already given the permission; this makes it count
         context.startService(Intent(context, TestVpn::class.java).setAction(intent.getStringExtra("vpn")))
     }

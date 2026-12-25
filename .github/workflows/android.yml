@@ -3,7 +3,7 @@ name: Android
 on:
   push:
     branches: [main, android]
-    paths: ['app/**', 'android/**', 'tests/android_phone.py', '.github/workflows/android.yml']
+    paths: ['app/**', 'android/**', 'tests/android_phone.py', 'tests/test_gate.py', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +22,12 @@ jobs:
         with: {gradle-version: '8.11.1', cache-read-only: false}
       - name: Pack the engine
         run: android/pack.sh
+      - name: Attack the gate of the browser
+        run: |
+          mkdir -p /tmp/gate && cp android/app/src/main/java/io/github/zubaerahmed13/haul/Gate.kt tests/GateMain.kt /tmp/gate/
+          curl -sSfL -o /tmp/k.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip && unzip -q /tmp/k.zip -d /tmp
+          /tmp/kotlinc/bin/kotlinc -include-runtime -d /tmp/gate/gate.jar /tmp/gate/*.kt
+          python3 tests/test_gate.py "java -jar /tmp/gate/gate.jar"
       - name: Fetch the building blocks
         run: cd android && for wait in 0 60 180 300; do sleep $wait; gradle --no-daemon -q :app:dependencies > /dev/null && exit 0; done; exit 1
       - name: Build for the pretend phone

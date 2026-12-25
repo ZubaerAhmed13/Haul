@@ -11,6 +11,9 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -20,11 +23,14 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.net.URL
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executor
 import java.util.zip.ZipInputStream
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -60,45 +66,71 @@ object Engine {
     /** "Only through my VPN" or Tor is on, so Haul's own browser needs a real VPN. */
     @Volatile var needVpn = false
         private set
-    val browserAllowed get() = !needVpn || vpn != null
     @Volatile private var vpnNet: Network? = null
-    private var tied: Network? = null
-    private var freeing = false
+    /** The browser has no connection of its own any more, everything goes through [gate]. */
+    @Volatile private var gated = false
+    private var gate: Gate? = null
+    /** Only for the automatic tests: takes the ordinary connection for a VPN. */
+    @Volatile var pretendVpn = false
+    val browserAllowed get() = !needVpn || (vpn != null && gated)
 
     fun setNeedVpn(on: Boolean) {
         needVpn = on
         prefs().edit().putBoolean("need_vpn", on).apply()
-        tie()
+        guardBrowser()
         tell()
     }
 
-    /** Lets Android itself tie the browser to the VPN. When the VPN drops, its connections are dead at once
-     *  and new ones fail, until every page is closed. Only then the app gets its normal connection back,
-     *  which it needs to talk to its own engine. */
-    private fun tie() = main.post {
-        val cm = app.getSystemService(ConnectivityManager::class.java)
-        // Exactly the connection that was recognised as the VPN. Asking again for "the current one" could already give the Wi-Fi.
-        val net = if (needVpn) vpnNet else null
-        if (net == tied) return@post
-        if (net != null || !needVpn) {
-            cm.bindProcessToNetwork(net)
-            tied = net
-        } else {
-            BrowserActivity.current?.applyNetwork()
-            if (freeing) return@post
-            freeing = true
-            main.postDelayed({
-                freeing = false
-                if (vpnNet == null) { cm.bindProcessToNetwork(null); tied = null }
-            }, 800)
+    private fun guardBrowser() { main.post {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return@post  // then the browser stays shut
+        val control = ProxyController.getInstance()
+        if (needVpn && !gated) {
+            val g = gate ?: Gate(::dialThroughVpn).also { gate = it }
+            // No "direct" as a second choice: without the gate, nothing loads.
+            control.setProxyOverride(ProxyConfig.Builder().addProxyRule("http://127.0.0.1:${g.port}").build(), app.mainExecutor()) {
+                gated = needVpn
+                if (!needVpn) guardBrowser() else tell()
+            }
+        } else if (!needVpn && gated) {
+            gated = false
+            control.clearProxyOverride(app.mainExecutor()) { tell() }
         }
+    } }
+
+    private fun Context.mainExecutor() = Executor { main.post(it) }
+
+    /** Can only send from the address of the VPN. When the VPN is gone, that address is gone, and this fails. */
+    private fun dialThroughVpn(host: String, port: Int): Socket {
+        val net = vpnNet ?: throw IOException("no VPN")
+        val own = InetAddress.getByName(vpn ?: throw IOException("no VPN"))
+        var problem: IOException = IOException("$host has no address")
+        for (ip in net.getAllByName(host)) {
+            if (ip !is Inet4Address) continue
+            val s = Socket()
+            try {
+                net.bindSocket(s)
+                s.bind(InetSocketAddress(own, 0))
+                s.connect(InetSocketAddress(ip, port), 20_000)
+                s.tcpNoDelay = true
+                if (vpnNet != net) throw IOException("the VPN is gone")
+                return s
+            } catch (e: IOException) {
+                s.close()
+                problem = e
+            }
+        }
+        throw problem
     }
+
+    /** Asked before every single thing the browser loads. */
+    fun mayLoad() = !needVpn || (gated && vpnNet != null)
 
     fun begin(context: Context) {
         app = context.applicationContext
         data.mkdirs()
         needVpn = prefs().getBoolean("need_vpn", false)
         watchNetwork()
+        if (needVpn) guardBrowser()
         start()
     }
 
@@ -262,18 +294,15 @@ object Engine {
     private fun lookAtNetworkNow(): Pair<Network, String>? {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val net = cm.activeNetwork ?: return null
-        if (cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
+        if (!pretendVpn && cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
         val link = cm.getLinkProperties(net) ?: return null
         val outside = InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1))
         if (link.routes.none { it.matches(outside) }) return null  // a VPN for a company network only
         return link.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress?.let { net to it }
     }
 
-    /** Asked before every single thing the browser loads. */
-    fun mayLoad() = !needVpn || (vpnNet != null && app.getSystemService(ConnectivityManager::class.java).activeNetwork == vpnNet)
-
     private val netLock = Any()
-    private fun lookAtNetwork() = synchronized(netLock) {
+    fun lookAtNetwork() = synchronized(netLock) {
         val now = try { lookAtNetworkNow() } catch (e: Exception) { null }
         val file = File(data, "tunnel")
         if (now?.second != vpn || now?.first != vpnNet || !file.exists()) {
@@ -283,7 +312,7 @@ object Engine {
             val part = File(data, "tunnel.part")
             part.writeText(vpn ?: "")
             part.renameTo(file)
-            tie()
+            if (vpn == null) gate?.drop()
             tell()
         }
         Unit
