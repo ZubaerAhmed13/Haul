@@ -76,7 +76,8 @@ globalThis.HaulTranslate = (() => {
         if (!spots.list.length) return 0
         say('Looking at the page')
         const image = await this.shot(); if (!image) throw new Error('This page can’t be photographed.')
-        const bitmap = await createImageBitmap(await (await fetch(image)).blob()), k = bitmap.width / spots.w
+        const raw = Uint8Array.from(atob(image.split(',')[1]), x => x.charCodeAt(0))
+        const bitmap = await createImageBitmap(new Blob([raw])), k = bitmap.width / spots.w
         const lang = [...new Set([OCR[this.from], this.from === 'en' ? null : 'eng'].filter(Boolean))]
         if (!OCR[this.from]) throw new Error(`Haul can't read ${name(this.from)} in pictures yet.`)
         say('Loading the reading help')

@@ -19,6 +19,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Base64
@@ -950,7 +951,8 @@ class BrowserActivity : Activity() {
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) { if (t.url.isNotEmpty()) t.icon = icon }
         override fun onPermissionRequest(request: PermissionRequest) = request.deny()  // no camera, no microphone
         override fun onCreateWindow(view: WebView, dialog: Boolean, gesture: Boolean, result: Message): Boolean {
-            if (!gesture) return false  // a pop-up you did not ask for
+            // Haul's own code in a page may count as a tap there. Only a real one may open a window.
+            if (!gesture || SystemClock.uptimeMillis() - touched > 4000) return false
             val fresh = make(t.secret)
             tabs.add(fresh)
             (result.obj as WebView.WebViewTransport).webView = fresh.web
@@ -1527,6 +1529,10 @@ class BrowserActivity : Activity() {
             upload = null
         }
     }
+
+    private var touched = 0L
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean { touched = SystemClock.uptimeMillis(); return super.dispatchTouchEvent(e) }
+    override fun dispatchKeyEvent(e: android.view.KeyEvent): Boolean { touched = SystemClock.uptimeMillis(); return super.dispatchKeyEvent(e) }
 
     override fun onPause() { sleep(); Lock.paused(); if (!shut) tab.web.onPause(); super.onPause() }
     override fun onStop() { if (cover?.tag == "history") uncover(); super.onStop() }

@@ -66,6 +66,8 @@ sealed class Window : Form
 
     public Window(StreamReader input, string first)
     {
+        feeler.Tick += (_, _) => Feel();
+        feeler.Start();
         start = Json.Deserialize<Dictionary<string, object>>(first);
         origin = "http://127.0.0.1:" + Convert.ToInt32(start["port"]);
         gate = Convert.ToInt32(start["gate"]);
@@ -135,6 +137,12 @@ sealed class Window : Form
     }
 
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    readonly System.Windows.Forms.Timer feeler = new System.Windows.Forms.Timer { Interval = 200 };
+    DateTime felt = DateTime.MinValue;
+
+    /// Was a mouse button, Enter or the space bar pressed since the last look? The pages run in other processes, so the window does not hear of it.
+    void Feel() { foreach (var k in new[] { 1, 4, 13, 32 }) if (GetAsyncKeyState(k) != 0) felt = DateTime.UtcNow; }
 
     static string Get(Dictionary<string, object> m, string k) => m.TryGetValue(k, out var v) ? Convert.ToString(v) ?? "" : "";
     static bool Is(Dictionary<string, object> m, string k) => m.TryGetValue(k, out var v) && v is bool b && b;
@@ -384,7 +392,9 @@ sealed class Window : Form
         core.NewWindowRequested += async (_, e) =>
         {
             e.Handled = true;
-            if (!e.IsUserInitiated) return;  // a pop-up you did not ask for
+            // Haul's own code in a page (translating, looking for the video) counts as a click there. Only a real one may open a window.
+            Feel();
+            if (!e.IsUserInitiated || (DateTime.UtcNow - felt).TotalSeconds > 4) return;
             var later = e.GetDeferral();
             try
             {

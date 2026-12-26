@@ -61,7 +61,8 @@ class Words:
                 part.unlink(missing_ok=True)
                 r = self.haul.ask({'task': 'fetch', 'url': url, 'to': str(part), 'most': most, 'opts': {}}, 900, '')
                 if 'error' in r:
-                    raise RuntimeError(r['error']['message'])
+                    print('Translator:', url, r['error'].get('detail') or r['error'], file=sys.stderr)
+                    raise RuntimeError('Haul could not load this language. Check your connection, then try again.' if r['error'].get('code') in ('other', None) else r['error']['message'])
                 if sure and hashlib.sha256(part.read_bytes()).hexdigest() != sure:
                     raise RuntimeError('This part of the translator was changed on the way, so Haul does not use it.')
                 os.replace(part, path)

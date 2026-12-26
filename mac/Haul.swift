@@ -527,6 +527,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
     private var vouchers: [ObjectIdentifier: Voucher] = [:]
     private var rules: WKContentRuleList?, nothing: WKContentRuleList?, open = true  // "nothing" blocks every page while the VPN is off
     private var strict = false, ads = true, top: CGFloat = 88, right: CGFloat = 0, left: CGFloat = 0, popups = 0
+    private var inputAt: TimeInterval = 0
     private var pressedAt: NSEvent?, presses: Any?
     private var keys: Any?
     private let testing = ProcessInfo.processInfo.environment["HAUL_TEST_SCRIPT"] != nil
@@ -550,15 +551,21 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 780, height: 500)
-        presses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            if event.window === self?.window { self?.pressedAt = event }
+        presses = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .otherMouseDown]) { [weak self] event in
+            if event.window === self?.window {
+                if event.type == .leftMouseDown { self?.pressedAt = event }
+                self?.inputAt = event.timestamp
+            }
             return event
         }
         window.contentView = frame
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("Browser")
-        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in self?.pressed(event) == true ? nil : event }
+        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.inputAt = event.timestamp
+            return self?.pressed(event) == true ? nil : event
+        }
         let hosts = ((try? String(contentsOf: app.appendingPathComponent("ads.txt"), encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace)
         let list = hosts.map { host -> [String: Any] in
             ["trigger": ["url-filter": "^https?://([^/:]+\\.)?" + host.replacingOccurrences(of: ".", with: "\\.") + "[/:]", "load-type": ["third-party"]], "action": ["type": "block"]]
@@ -885,7 +892,8 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
 
     // "Continue with ..." buttons need a real second window; it becomes a tab.
     func webView(_ web: WKWebView, createWebViewWith config: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let from = tab(of: web), tabs.count < 60 else { return nil }
+        // Haul's own code in a page (translating, looking for the video) counts as a click there. Only a real one may open a window.
+        guard let from = tab(of: web), tabs.count < 60, ProcessInfo.processInfo.systemUptime - inputAt < 4 else { return nil }
         popups += 1
         let fresh = PageView(frame: .zero, configuration: config), id = "n\(popups)"
         adopt(fresh, id, from.secret)
