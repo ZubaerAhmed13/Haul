@@ -836,7 +836,8 @@ def probe(spec):
             s = sniff(ydl, url)
             s.pop('resp').close()
             if s['kind'] != 'video':
-                return emit('result', kind=s['kind'], title=s['name'], size=s['size'], split=s['split'])
+                poster = spec['opts'].get('poster')
+                return emit('result', kind=s['kind'], title=s['name'], size=s['size'], split=s['split'], thumb=save_thumb(ydl, spec, poster, {'Referer': spec['opts'].get('referer') or url}))
         if not spec.get('playlist') and (items := mixed_post(spec)):
             return show_pictures(spec, ydl, items)
         try:
@@ -867,7 +868,8 @@ def probe(spec):
                 raise RuntimeError('No video formats found on this page')
             return emit('result', **common, entries=entries)
         thumb = info.get('thumbnail') or ((info.get('thumbnails') or [{}])[-1]).get('url')
-        emit('result', **common, duration=info.get('duration'), thumb=save_thumb(ydl, spec, thumb),
+        emit('result', **common, duration=info.get('duration'),
+             thumb=save_thumb(ydl, spec, thumb) or save_thumb(ydl, spec, spec['opts'].get('poster'), {'Referer': spec['opts'].get('referer') or url}),
              qualities=describe(info), versions=versions(info), **languages(info), live=bool(info.get('is_live')),
              in_list=bool(re.search(r'[?&]list=', url)) and not spec.get('playlist'))
 
@@ -904,6 +906,79 @@ def mark_all(path):
         for root, _, files in os.walk(path) if os.path.isdir(path) else [(os.path.dirname(path), [], [os.path.basename(path)])]:
             for n in files:
                 mark_downloaded(os.path.join(root, n))
+
+
+def length_of(spec, path):
+    """How long is this video or sound? None if that can't be told."""
+    import subprocess
+    if not spec.get('ffmpeg'):
+        return None
+    try:
+        r = subprocess.run([spec['ffmpeg'], '-hide_banner', '-nostdin', '-i', path], capture_output=True, timeout=60, creationflags=0x08000000 if IS_WIN else 0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(rb'Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)', r.stderr)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
+
+
+def right_length(spec, path):
+    """You chose a video of a certain length. If the site sent something else, such as an advert, it is not saved."""
+    want = spec['opts'].get('expect')
+    if not want or spec['opts'].get('clip') or spec['opts'].get('sponsor'):
+        return
+    got = length_of(spec, path)
+    if got and abs(got - want) > max(6, want * .06):
+        raise RuntimeError(f'WRONG_VIDEO: {got:.0f} s instead of {want:.0f} s')
+
+
+def study(spec):
+    """Reads the playlists that a page has loaded: how long, which parts belong together, are they locked? The same rules as in choose.js."""
+    from concurrent.futures import ThreadPoolExecutor
+    from yt_dlp.networking import Request
+    yt_dlp = load_ytdlp()
+    locked = re.compile(r'METHOD=SAMPLE-AES|KEYFORMAT="(com\.apple\.streamingkeydelivery|com\.microsoft\.playready|urn:uuid:edef8ba9)|skd://', re.I)
+    with yt_dlp.YoutubeDL(base_opts(spec)) as ydl:
+        def read(url, ref):
+            try:
+                return ydl.urlopen(Request(url, headers={'Referer': ref} if ref else {})).read(2_000_000).decode('utf-8', 'replace')
+            except Exception as e:
+                print('Playlist:', repr(e), file=sys.stderr)
+                return ''
+
+        def total(text):
+            return sum(float(x) for x in re.findall(r'#EXTINF:([\d.]+)', text)) if '#EXT-X-ENDLIST' in text else 0
+
+        def one(x):
+            text, out = read(x['url'], x['ref']), dict(x)
+            if x['kind'] == 'mpd':
+                d = re.search(r'mediaPresentationDuration="P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?', text)
+                out.update(master=True, live='type="dynamic"' in text, locked=bool(re.search(r'<(\w+:)?ContentProtection[^>]+(edef8ba9|9a04f079|94ce86fb)', text, re.I)),
+                           length=sum(float(v or 0) * k for v, k in zip(d.groups(), (86400, 3600, 60, 1))) if d else 0, res=max([int(h) for h in re.findall(r'\bheight="(\d+)"', text)] or [0]))
+            elif '#EXT-X-STREAM-INF' in text:
+                full = lambda u: urllib.parse.urljoin(x['url'], u)
+                parts = [full(s.strip()) for s in text.splitlines() if s.strip() and not s.startswith('#')]
+                first = read(parts[0], x['ref']) if parts else ''
+                out.update(master=True, parts=[*parts, *(full(u) for u in re.findall(r'URI="([^"]+)"', text))][:200], locked=bool(locked.search(text) or locked.search(first)),
+                           live=bool(first) and '#EXT-X-ENDLIST' not in first, length=total(first), res=max([int(h) for h in re.findall(r'RESOLUTION=\d+x(\d+)', text)] or [0]))
+            else:
+                out.update(locked=bool(locked.search(text)), live=bool(text) and '#EXT-X-ENDLIST' not in text, length=total(text))
+            return out
+        with ThreadPoolExecutor(6) as pool:
+            emit('result', items=list(pool.map(one, spec['items'])))
+
+
+def fetch(spec):
+    """Loads one part of the translator, over the same connection as downloads."""
+    yt_dlp = load_ytdlp()
+    with yt_dlp.YoutubeDL({**base_opts({**spec, 'cookies': '', 'data': ''}), 'cookiefile': None}) as ydl:
+        resp, done = ydl.urlopen(spec['url']), 0
+        with open(spec['to'], 'wb') as f:
+            while chunk := resp.read(262144):
+                done += len(chunk)
+                if done > spec['most']:
+                    raise RuntimeError('This file is larger than expected')
+                f.write(chunk)
+    emit('result', size=done)
 
 
 def finish_file(spec, final, unpack):
@@ -974,6 +1049,7 @@ def download_file(spec, ydl, s):
         if total and done != total:
             raise ConnectionError('The connection closed early')
         progress(done, done, 0, 0)
+    right_length(spec, part)
     os.makedirs(folder, exist_ok=True)
     final = unique(os.path.join(folder, s['name']))
     os.replace(part, final)
@@ -1149,6 +1225,7 @@ def download_video(spec, yt_dlp, extras=True):
         if not done or not os.path.exists(done[0].get('filepath', '')):
             raise RuntimeError('; '.join(opts['logger'].errors) or 'Nothing was downloaded')
         ready = done[0]['filepath']
+        right_length(spec, ready)
         folder = target_folder(spec, 'audio' if spec['opts'].get('mode') == 'audio' else 'video', '', spec['opts'].get('referer') or spec['url'])
         os.makedirs(folder, exist_ok=True)
         path = unique(os.path.join(folder, os.path.basename(ready)))
@@ -1271,6 +1348,7 @@ def download_torrent(spec):
 # ------------------------------------------------------------------- errors
 
 ERRORS = [
+    ('wrong', r'WRONG_VIDEO', 'The site sent a different video than the one you chose, so Haul did not keep it. Play the video for a moment, then try again.'),
     ('none', r'PROFILE_EMPTY', 'No photos or videos were found on this profile. If it is private, only its followers can see them.'),
     ('vpn', r'as source address|assign requested address|Errno (49|99)\b|WinError 10049',
      'The VPN connection dropped, so Haul stopped before anything went over your normal line.'),
@@ -1378,7 +1456,7 @@ def main():
     threading.Thread(target=listen, daemon=True).start()
     code = 0
     try:
-        {'probe': probe, 'download': download, 'whoami': whoami, 'unpack': unpack_again}[spec['task']](spec)
+        {'probe': probe, 'study': study, 'fetch': fetch, 'download': download, 'whoami': whoami, 'unpack': unpack_again}[spec['task']](spec)
     except BaseException as e:
         import traceback
         traceback.print_exc()

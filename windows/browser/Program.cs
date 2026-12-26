@@ -43,6 +43,7 @@ sealed class Tab
     public string Id = "", Url = "";
     public bool Private, Fetching;
     public WebView2 View = null!;
+    public readonly List<CoreWebView2Frame> Frames = new List<CoreWebView2Frame>();  // embedded players
     public Task Ready = Task.CompletedTask;
 }
 
@@ -56,7 +57,7 @@ sealed class Window : Form
     readonly Dictionary<string, object> start;
     readonly string origin, key, data;
     readonly int gate;
-    readonly bool strict;
+    bool strict;
     CoreWebView2Environment? pages;
     Tab? shown;
     int top = 88, right, left, popups;
@@ -240,6 +241,32 @@ sealed class Window : Form
                         break;
                 }
                 break;
+            case "run":
+                var answers = new List<object?>();
+                if (t != null)
+                {
+                    var code = Get(m, "code");
+                    async Task Ask(Func<Task<string>> f) { try { var r = Json.DeserializeObject(await f()); if (r is string || r is int || r is bool) answers.Add(r); } catch (Exception x) { Step("run " + x.GetType().Name); } }
+                    await Ask(() => t.View.CoreWebView2.ExecuteScriptAsync(code));
+                    if (Is(m, "frames")) foreach (var f in t.Frames.ToArray()) if (f.IsDestroyed() == 0) await Ask(() => f.ExecuteScriptAsync(code));
+                }
+                Tell(new { ev = "ran", id = Get(m, "id"), list = answers });
+                break;
+            case "shot":
+                var shot = "";
+                if (t != null) try
+                {
+                    using var s = new MemoryStream();
+                    await t.View.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, s);
+                    shot = "data:image/jpeg;base64," + Convert.ToBase64String(s.ToArray());
+                }
+                catch (Exception x) { Step("shot " + x.GetType().Name); }
+                Tell(new { ev = "shot", id = Get(m, "id"), data = shot });
+                break;
+            case "strict":
+                strict = Is(m, "on");
+                foreach (var x in tabs.Values) if (x.View.CoreWebView2 != null) x.View.CoreWebView2.Settings.IsReputationCheckingRequired = !strict;
+                break;
             case "find": if (t != null) await Find(t, Get(m, "text"), Is(m, "back"), Is(m, "next")); break;
             case "cookies": Tell(new { ev = "cookies", id = Get(m, "id"), list = t == null ? new List<object>() : await Cookies(t, Get(m, "url"), Get(m, "site")) }); break;
             case "ads": ads = Is(m, "on"); break;
@@ -289,6 +316,8 @@ sealed class Window : Form
         var s = core.Settings;
         s.IsWebMessageEnabled = s.AreHostObjectsAllowed = s.AreDevToolsEnabled = s.AreBrowserAcceleratorKeysEnabled = false;
         s.IsPasswordAutosaveEnabled = s.IsGeneralAutofillEnabled = false;
+        core.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Strict;
+        core.FrameCreated += (_, e) => { var f = e.Frame; if (t.Frames.Count < 60) t.Frames.Add(f); f.Destroyed += (_, _) => t.Frames.Remove(f); };
         s.IsReputationCheckingRequired = !strict;  // Microsoft's check tells Microsoft which pages you open
         await core.AddScriptToExecuteOnDocumentCreatedAsync(NoCalls);
         Step("script " + t.Id);

@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
+        NSApp.servicesProvider = self
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()  // keeps the interface apart from the sign-ins
         config.userContentController.add(self, name: "haul")
@@ -150,6 +151,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         passLink()
     }
 
+    /// "Download with Haul" in the Services menu of Safari and every other app.
+    @objc func downloadWithHaul(_ board: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let text = board.string(forType: .URL) ?? (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.absoluteString ?? board.string(forType: .string) ?? ""
+        guard let found = text.range(of: "https?://[^\\s<>\"]+", options: .regularExpression) else { error.pointee = "There is no link in this selection."; return }
+        waitingLink = String(text[found])
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        passLink()
+    }
+
     private func passLink() {
         guard ready, let link = waitingLink, let json = try? JSONSerialization.data(withJSONObject: [link]),
               let text = String(data: json, encoding: .utf8) else { return }
@@ -196,6 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             return
         }
         if action == "safari" { return showSafariSettings() }
+        if action == "share-settings" {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services") { NSWorkspace.shared.open(url) }
+            return
+        }
         guard netAllowed || action == "signout" else { return }
         if action == "browse" {
             if browser == nil { openBrowser() }
@@ -489,6 +504,7 @@ final class Frame: NSView {
 final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private final class Tab {
         let id: String, web: PageView, secret: Bool
+        var frames: [WKFrameInfo] = []  // embedded players
         var watch: [NSKeyValueObservation] = []
         var link = "", picture = ""
         init(_ id: String, _ web: PageView, _ secret: Bool) { (self.id, self.web, self.secret) = (id, web, secret) }
@@ -510,7 +526,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
     private var secretStore: WKWebsiteDataStore?
     private var vouchers: [ObjectIdentifier: Voucher] = [:]
     private var rules: WKContentRuleList?, nothing: WKContentRuleList?, open = true  // "nothing" blocks every page while the VPN is off
-    private var ads = true, top: CGFloat = 88, right: CGFloat = 0, left: CGFloat = 0, popups = 0
+    private var strict = false, ads = true, top: CGFloat = 88, right: CGFloat = 0, left: CGFloat = 0, popups = 0
     private var pressedAt: NSEvent?, presses: Any?
     private var keys: Any?
     private let testing = ProcessInfo.processInfo.environment["HAUL_TEST_SCRIPT"] != nil
@@ -630,6 +646,8 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         guard let t = tab(of: message.webView) else { return }
         if message.name == "spot" {
             (t.link, t.picture) = (m["link"] as? String ?? "", m["picture"] as? String ?? "")
+        } else if m["hello"] != nil {
+            if !message.frameInfo.isMainFrame, t.frames.count < 40 { t.frames.append(message.frameInfo) }
         } else if let url = m["url"] as? String, url.count < 6001, isWeb(URL(string: url)) {
             // A page can report anything, so this is only ever a suggestion in the list.
             tell(["ev": "found", "tab": t.id, "url": url, "kind": m["kind"] as? String ?? "", "ref": String((m["ref"] as? String ?? "").prefix(4000))])
@@ -658,6 +676,30 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
             shown = t
             for x in tabs { x.web.isHidden = x !== t }
             arrange()
+        case "run":  // code of Haul in the page, kept apart from the page's own code
+            let id = m["id"] as? String ?? "", code = m["code"] as? String ?? ""
+            guard let t = t else { return tell(["ev": "ran", "id": id, "list": []]) }
+            var answers: [Any] = [], waiting = 1
+            let end = { [weak self] (r: Result<Any, Error>) in
+                if case .success(let v) = r, v is String || v is NSNumber { answers.append(v) }
+                waiting -= 1
+                if waiting == 0 { self?.tell(["ev": "ran", "id": id, "list": answers]) }
+            }
+            let inside = m["frames"] as? Bool == true ? t.frames : []
+            waiting += inside.count
+            t.web.evaluateJavaScript(code, in: nil, in: .defaultClient, completionHandler: end)
+            for f in inside { t.web.evaluateJavaScript(code, in: f, in: .defaultClient, completionHandler: end) }
+        case "shot":
+            let id = m["id"] as? String ?? ""
+            guard let t = t else { return tell(["ev": "shot", "id": id, "data": ""]) }
+            t.web.takeSnapshot(with: nil) { [weak self] image, _ in
+                var data = ""
+                if let tiff = image?.tiffRepresentation, let jpeg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [.compressionFactor: 0.82]) { data = "data:image/jpeg;base64," + jpeg.base64EncodedString() }
+                self?.tell(["ev": "shot", "id": id, "data": data])
+            }
+        case "strict":
+            strict = m["on"] as? Bool ?? false
+            tabs.forEach { $0.web.configuration.preferences.isFraudulentWebsiteWarningEnabled = !strict }
         case "find":
             guard let t = t else { return }
             if text.isEmpty { t.web.evaluateJavaScript("getSelection().removeAllRanges(); 0", completionHandler: nil); return }
@@ -738,6 +780,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         config.applicationNameForUserAgent = Self.agent
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.preferences.javaScriptCanOpenWindowsAutomatically = false  // no pop-ups you did not ask for
+        config.preferences.isFraudulentWebsiteWarningEnabled = !strict  // macOS asks about dangerous pages on its own line
         if #available(macOS 12.3, *) { config.preferences.isElementFullscreenEnabled = true }
         let c = config.userContentController
         c.addUserScript(WKUserScript(source: Self.noCalls, injectionTime: .atDocumentStart, forMainFrameOnly: false))
@@ -814,7 +857,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
             tell(["ev": "file", "tab": t.id, "url": url.absoluteString, "name": url.lastPathComponent])
             return decisionHandler(.cancel)
         }
-        if action.targetFrame?.isMainFrame == true, isWeb(url) { tell(["ev": "start", "tab": t.id]) }
+        if action.targetFrame?.isMainFrame == true, isWeb(url) { t.frames = []; tell(["ev": "start", "tab": t.id]) }
         decisionHandler(.allow)
     }
 
@@ -895,10 +938,20 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
             target = folder.appendingPathComponent("\(parts.deletingPathExtension) (\(n))" + (parts.pathExtension.isEmpty ? "" : ".\(parts.pathExtension)"))
             n += 1
         }
+        made[ObjectIdentifier(download)] = target
         completionHandler(target)
     }
 
-    func downloadDidFinish(_ download: WKDownload) { if let t = shown { tell(["ev": "say", "tab": t.id, "text": "Saved in your Downloads folder."]) } }
+    func downloadDidFinish(_ download: WKDownload) {
+        // The same mark that Safari sets, so that macOS checks the file before it is opened.
+        if var file = made.removeValue(forKey: ObjectIdentifier(download)) {
+            var mark = URLResourceValues()
+            mark.quarantineProperties = [kLSQuarantineAgentNameKey as String: "Haul", kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String]
+            try? file.setResourceValues(mark)
+        }
+        if let t = shown { tell(["ev": "say", "tab": t.id, "text": "Saved in your Downloads folder."]) }
+    }
+    private var made: [ObjectIdentifier: URL] = [:]
 
     /// Used by the automatic test: runs a script in the bar and writes down its answer and a picture of the bar.
     func test(_ script: String, _ out: URL) {

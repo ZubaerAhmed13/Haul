@@ -9,6 +9,7 @@
   // In Safari the extension starts listening a little later and then asks for what it missed.
   const post = port ? port.postMessage.bind(port) : m => { sent.push(m); tell(m) }
   if (!port) document.addEventListener('haul-hello', () => sent.forEach(tell))
+  if (port) port.postMessage({ hello: true })  // tells the program that this frame exists
   const NAME = /\.(m3u8|mpd|mp4|webm|m4v|mov|mp3|m4a)(?:$|[?#])/i
   const TYPE = /mpegurl|dash\+xml|^(?:video|audio)\/(?!mp2t|iso\.segment)/i
   const PIECE = /(?:^|[\/_.-])(?:seg|segment|chunk|frag|init)[\w-]*\.(?:mp4|m4a|webm)(?:$|[?#])|\.(?:ts|m4s|cmf[va]|aac|vtt)(?:$|[?#])/i

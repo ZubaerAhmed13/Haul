@@ -2,7 +2,7 @@
 (() => {
   'use strict'
   try { globalThis.haulStop?.() } catch {}  // an older version of this extension, after an update
-  if (globalThis.haulVideo && !globalThis.haulStop) return
+  if (globalThis.haulLink && !globalThis.haulStop) return
   const { single, post } = globalThis.HaulSites
 
   /* which video, and which post does it belong to */
@@ -15,21 +15,14 @@
     }
     return null
   }
-  const describe = v => ({
-    src: /^https?:/.test(v.currentSrc) ? v.currentSrc : null, duration: Number.isFinite(v.duration) ? v.duration : 0,
-    link: window === top ? postOf(v) : null, frame: window === top ? null : location.href,
-    playing: +(!v.paused && inView(v) > 0), area: inView(v), time: Number.isFinite(v.currentTime) ? v.currentTime : null,
-  })
-  function inView(v) {
-    const r = v.getBoundingClientRect()
-    return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0))
-  }
+  const Watch = globalThis.HaulWatch, inView = Watch.inView
+  const describe = v => { const s = Watch.look(false), top_ = window === top; return { ...s, media: { ...Watch.tell(v, true), frame: location.href, inside: !top_ }, link: top_ ? postOf(v) : null } }
   const big = v => { const r = v.getBoundingClientRect(); return r.width >= 180 && r.height >= 100 }
   function videos(root = document, out = []) {
     for (const n of root.querySelectorAll('video')) if (big(n)) out.push(n)
     return out
   }
-  globalThis.haulVideo = () => videos().map(describe).sort((a, b) => b.playing - a.playing || b.area - a.area)[0] || null
+  globalThis.haulLink = () => { const v = videos().filter(x => !x.paused).sort((a, b) => inView(b) - inView(a))[0]; return v ? postOf(v) : null }
 
   /* our own layer, kept apart from the page's styles */
   const host = document.createElement('div')
