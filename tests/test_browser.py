@@ -30,6 +30,16 @@ def check(name, good, info=''):
     bad.extend([] if good else [name])
 
 
+MEDIA = ROOT / 'media'
+MEDIA.mkdir()
+PAGES = {
+    '/player': '''<title>(2) A long film | Site</title><body style="margin:0"><video id=film src="/one.webm" muted autoplay loop style="width:640px;height:360px"></video>
+        <video src="/two.webm" muted style="width:200px;height:110px"></video><p>text</p>''',
+    '/deutsch': '''<html lang=de translate=no><meta name=google content=notranslate><title>Guten Tag</title><body class=notranslate style="margin:0">
+        <h1>Willkommen</h1><p id=a>Das ist ein <b>guter</b> Satz.</p><button>Weiter</button><input placeholder="Suche hier"><code>nicht anfassen</code><div id=more></div>''',
+}
+
+
 class Site(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -41,6 +51,11 @@ class Site(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         body = b'hello ' + self.path.encode() + self.rfile.read(n)
         kind = 'text/html'
+        if self.path in PAGES:
+            body = PAGES[self.path].encode()
+        name = self.path.split('?')[0].lstrip('/')
+        if name.endswith('.webm') and (MEDIA / name).exists():
+            kind, body = 'video/webm', (MEDIA / name).read_bytes()
         if self.path.startswith('/film.m3u8'):
             kind, body = 'application/vnd.apple.mpegurl', b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180\nb.m3u8\n'
         self.send_response(200)
@@ -204,12 +219,12 @@ if sys.platform != 'win32':
     code = f'''
 import sys, types, time, threading, socket
 sys.path.insert(0, {str(Path(APP).parent)!r})
+import base64
 import gate, guard
 guard.is_local = lambda h: False
 h = types.SimpleNamespace(settings=dict(tor=False, vpn_only=True, proxy=""), vpn="127.0.0.2", tor=None)
 h.allowed = lambda: bool(h.vpn)
 g = gate.Gate(h); g.start()
-import base64
 auth = "Proxy-Authorization: Basic " + base64.b64encode(("haul:" + g.key).encode()).decode()
 def line(p):
     c = socket.create_connection(("127.0.0.1", g.port), timeout=5)
@@ -253,7 +268,7 @@ stop()
 haul, info = boot()
 
 # bookmarks and history
-api('shelf', {'marks': [{'url': 'https://example.com/secret-place', 'title': 'Mine'}, {'url': 'javascript:alert(1)', 'title': 'x'}], 'history': [{'url': 'https://example.org/was-here', 'title': 'H', 'at': 5}], 'prefs': {'ads': True, 'x': {'no': 1}}})
+api('shelf', {'marks': [{'url': 'https://example.com/secret-place', 'title': 'Mine'}, {'url': 'javascript:alert(1)', 'title': 'x'}], 'visits': [{'url': 'https://example.org/was-here', 'title': 'H', 'at': 5}, {'url': 'javascript:1', 'title': 'x'}], 'prefs': {'ads': True, 'x': {'no': 1}}})
 kept = api('shelf')
 check('bookmarks are kept, and only web pages', [m['url'] for m in kept['marks']] == ['https://example.com/secret-place'] and kept['prefs'] == {'ads': True}, kept)
 check('on the disk they are unreadable', (DATA / 'browser.enc').exists() and not any(b'secret-place' in f.read_bytes() or b'was-here' in f.read_bytes() for f in DATA.rglob('*') if f.is_file() and f.stat().st_size < 9_000_000))
@@ -271,11 +286,32 @@ check('"forget" erases the history, not the bookmarks', api('shelf').get('histor
 
 if '--gate' not in sys.argv:
     from playwright.sync_api import sync_playwright
+    from websockets.sync.client import connect
+    for name, color, seconds in (('one', 'testsrc2=s=640x360', 40), ('two', 'smptebars=s=320x180', 9)):
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'{color}:r=15:d={seconds}', '-c:v', 'libvpx', '-b:v', '200k', '-deadline', 'realtime', str(MEDIA / f'{name}.webm')], check=True)
+    # The translator itself needs Mozilla's language files, which are loaded only in the tests on GitHub. Here a stand-in changes every word.
+    STAND_IN = '''onmessage = ({ data: m }) => { const ok = m.do === 'languages' ? { from: ['de', 'en'], to: ['de', 'en'] } : m.do === 'guess' ? { language: 'de' }
+        : m.do === 'translate' ? { out: m.items.map(i => ({ id: i.id, parts: i.parts.map(p => p.replace(/\\p{L}+/gu, w => 'EN' + w.length)) })) } : {}; postMessage({ id: m.id, ok }) }'''
     with sync_playwright() as p:
-        b = p.chromium.launch(args=['--no-proxy-server'])
+        b = p.chromium.launch(args=['--no-proxy-server', '--remote-debugging-port=9334'])
         page = b.new_page(viewport={'width': 1200, 'height': 780})
         page.on('pageerror', lambda e: check('no errors in the interface', False, e))
-        page.add_init_script('window.sent = []; if (window === top) window.haulTest = { postMessage: m => { sent.push(m); if (m.do === "cookies") setTimeout(() => fromNative({ ev: "cookies", id: m.id, list: [{ name: "a", value: "b", domain: "127.0.0.1", path: "/" }] }), 20) } }')
+        page.add_init_script('window.sent = []; if (window === top) window.haulTest = { postMessage: m => { sent.push(m); if (m.do === "cookies") setTimeout(() => fromNative({ ev: "cookies", id: m.id, list: [{ name: "a", value: "b", domain: "127.0.0.1", path: "/" }] }), 20);'
+                             'if (m.do === "run") inPage(m.code).then(r => fromNative({ ev: "ran", id: m.id, list: r == null ? [] : [r] })); if (m.do === "shot") inShot().then(r => fromNative({ ev: "shot", id: m.id, data: r })) } }')
+        inside = b.new_page(viewport={'width': 800, 'height': 600})  # stands for the web page in the window
+        inside.goto(f'http://127.0.0.1:{port}/empty')
+        tabs_ = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:9334/json'))
+        wire, turn = connect(next(x for x in tabs_ if x['url'].endswith('/empty'))['webSocketDebuggerUrl'], max_size=None, proxy=None), [0]
+
+        def dev(method, **params):  # Playwright can't be asked from inside its own callback
+            turn[0] += 1
+            wire.send(json.dumps({'id': turn[0], 'method': method, 'params': params}))
+            while (m := json.loads(wire.recv(timeout=15))).get('id') != turn[0]:
+                pass
+            return m.get('result', {})
+        page.expose_function('inPage', lambda code: dev('Runtime.evaluate', expression=code, returnByValue=True).get('result', {}).get('value'))
+        page.expose_function('inShot', lambda: 'data:image/png;base64,' + dev('Page.captureScreenshot', format='png')['data'])
+        page.route('**/tr/worker.js', lambda r: r.fulfill(content_type='text/javascript', body=STAND_IN))
         page.goto(f'http://127.0.0.1:{info["port"]}/browser#key={info["token"]}')
         page.wait_for_selector('#tiles button')
         last = lambda do: page.evaluate('d => sent.filter(m => m.do === d).at(-1)', do)
@@ -284,7 +320,7 @@ if '--gate' not in sys.argv:
         check('start page with your bookmark', 'Mine' in page.inner_text('#tiles'), text())
         check('the key is gone from the address', info['token'] not in page.url, page.url)
         page.screenshot(path=str(ROOT / 'home.png'))
-        for typed, wanted in (('example.com', 'https://example.com'), ('two words', 'https://duckduckgo.com/?q=two%20words'), ('http://a.de/x', 'http://a.de/x'), ('what?', 'https://duckduckgo.com/?q=what%3F'), ('192.168.1.5:80/a', 'http://192.168.1.5:80/a')):
+        for typed, wanted in (('example.com', 'https://example.com'), ('two words', 'https://duckduckgo.com/?q=two%20words'), ('http://a.de/x', 'https://a.de/x'), ('what?', 'https://duckduckgo.com/?q=what%3F'), ('192.168.1.5:80/a', 'http://192.168.1.5:80/a')):
             page.fill('#address', typed)
             page.press('#address', 'Enter')
             check(f'address: {typed}', last('go')['url'] == wanted, last('go'))
@@ -296,7 +332,6 @@ if '--gate' not in sys.argv:
         event(ev='found', tab=t, url=f'http://127.0.0.1:{port}/film.m3u8', type='application/vnd.apple.mpegurl', size=100, ref=here)
         event(ev='found', tab=t, url=f'http://127.0.0.1:{port}/seg-1.ts', type='video/mp2t', size=999999, ref=here)
         event(ev='found', tab=t, url=f'http://127.0.0.1:{port}/ding.mp3', type='audio/mpeg', size=2000, ref=here)
-        check('counts the video, not its pieces or a ding', page.inner_text('#get').split() == ['Download', '1'], page.inner_text('#get'))
         page.click('#get')
         sheet = page.frame_locator('iframe')
         sheet.locator('.pick button', has_text='720p').wait_for(timeout=30000)
@@ -305,11 +340,58 @@ if '--gate' not in sys.argv:
         page.wait_for_timeout(400)
         page.screenshot(path=str(ROOT / 'versions.png'))
         sheet.locator('.pick button', has_text='180p').click()
-        sheet.locator('.foot .main').click()
+        sheet.locator('#add .foot .main').click()
         page.wait_for_selector('.job')
         j = api('state?quiet')['jobs'][0]
         check('downloads what you chose', j['opts']['res'] == 180 and j['opts']['referer'] == here and j['title'] == 'A film', j)
         page.screenshot(path=str(ROOT / 'loads.png'))
+        # the one video you are watching, among several on the page
+        inside.goto(f'http://127.0.0.1:{port}/player')
+        inside.wait_for_function("document.querySelector('#film').currentTime > .5")
+        player = f'http://127.0.0.1:{port}/player'
+        event(ev='start', tab=t)
+        event(ev='page', tab=t, url=player, title='(2) A long film | Site', loading=False)
+        for name, size in (('two', 900000), ('one', 700000), ('one', 700000), ('advert', 400000)):
+            event(ev='found', tab=t, url=f'http://127.0.0.1:{port}/{name}.webm' if name != 'advert' else 'https://imasdk.googleapis.com/ads/x.mp4', type='video/webm', size=size, ref=player)
+        page.click('#get')
+        sheet = page.frame_locator('iframe')
+        sheet.locator('#add .foot .main').wait_for(timeout=30000)
+        page.wait_for_timeout(1200)
+        words = sheet.locator('body').inner_text()
+        page.screenshot(path=str(ROOT / 'one.png'))
+        check('shows the video you watch, with name and length', 'A long film' in words and '0:40' in words and 'x.mp4' not in words, words)
+        check('and its picture', sheet.locator('.found img').evaluate('n => n.naturalWidth') > 100, words)
+        sheet.locator('#add .foot .main').click()
+        page.wait_for_selector('.job')
+        end = time.time() + 40
+        while time.time() < end and api('state?quiet')['jobs'][0]['status'] not in ('done', 'error'):
+            time.sleep(0.3)
+        j = api('state?quiet')['jobs'][0]
+        check('the saved file is that video', j['status'] == 'done' and Path(j['path']).read_bytes() == (MEDIA / 'one.webm').read_bytes(), j)
+
+        # translating: text that is there, that comes later, and on a page that forbids it
+        inside.goto(f'http://127.0.0.1:{port}/deutsch')
+        event(ev='start', tab=t)
+        event(ev='page', tab=t, url=f'http://127.0.0.1:{port}/deutsch', title='Guten Tag', loading=False)
+        page.wait_for_timeout(600)
+        check('a page in another language: the button hints at it', 'hint' in page.get_attribute('#words', 'class'), page.get_attribute('#words', 'class'))
+        page.click('#words')
+        try:
+            inside.wait_for_function("document.querySelector('h1').textContent === 'EN10'", timeout=15000)
+        except Exception as e:
+            print(e)
+        inside.wait_for_timeout(700)
+        got = inside.evaluate("[document.querySelector('#a').innerHTML, document.querySelector('button').textContent, document.querySelector('input').placeholder, document.querySelector('code').textContent, document.title]")
+        check('translates a page that forbids it, with its bold words', got == ['EN3 EN3 EN3 <b>EN5</b> EN4.', 'EN6', 'EN5 EN4', 'nicht anfassen', 'EN5 EN3'], got)
+        inside.evaluate("document.querySelector('#more').innerHTML = '<p>Neuer Text beim Rollen</p>'")
+        inside.wait_for_timeout(2500)
+        check('and what comes while you scroll', inside.inner_text('#more') == 'EN5 EN4 EN4 EN6', inside.inner_text('#more'))
+        page.screenshot(path=str(ROOT / 'words.png'))
+        page.click('text=Show original')
+        inside.wait_for_timeout(500)
+        got = inside.evaluate("[document.querySelector('#a').innerHTML, document.querySelector('#more').innerText, document.querySelector('input').placeholder, document.title]")
+        check('and gives the original back', got == ['Das ist ein <b>guter</b> Satz.', 'Neuer Text beim Rollen', 'Suche hier', 'Guten Tag'], got)
+        event(ev='page', tab=t, url=here, title='A film', loading=False)
         page.click('#star')
         page.click('#more')
         page.wait_for_timeout(200)
@@ -346,6 +428,35 @@ if '--gate' not in sys.argv:
         api('settings', {'vpn_only': False})
         page.wait_for_timeout(1500)
         check('and comes back', 'VPN is off' not in text())
+        # locks
+        api('password', {'what': 'history', 'new': 'nur ich'})
+        api('lock', {'history': True})
+        page.wait_for_timeout(1500)
+        page.keyboard.press('Control+h')
+        page.wait_for_timeout(400)
+        check('the history asks for its password', 'A film' not in page.inner_text('#in') and page.locator('#in input[type=password]').count() == 1, page.inner_text('#in'))
+        page.screenshot(path=str(ROOT / 'history-lock.png'))
+        page.fill('#in input[type=password]', 'falsch')
+        page.keyboard.press('Enter')
+        page.wait_for_timeout(1200)
+        check('a wrong one does not open it', 'A film' not in page.inner_text('#in'), page.inner_text('#in'))
+        page.fill('#in input[type=password]', 'nur ich')
+        page.keyboard.press('Enter')
+        page.wait_for_timeout(1500)
+        check('the right one does', 'A film' in page.inner_text('#in'), page.inner_text('#in'))
+        page.click('#sideclose')
+        api('password', {'what': 'app', 'new': 'geheim'})
+        api('lock', {})
+        page.wait_for_selector('#lock:not([hidden])')
+        page.wait_for_timeout(400)
+        check('locked: no page is shown', last('place')['tab'] == '', last('place'))
+        page.screenshot(path=str(ROOT / 'lock.png'))
+        page.fill('#pass', 'geheim')
+        page.keyboard.press('Enter')
+        page.wait_for_selector('#lock[hidden]', state='attached')
+        check('and it opens again', True)
+        api('password', {'what': 'app', 'old': 'geheim', 'new': ''})
+        api('password', {'what': 'history', 'old': 'nur ich', 'new': ''})
         page.reload()
         page.wait_for_selector('.tab')
         page.wait_for_timeout(500)

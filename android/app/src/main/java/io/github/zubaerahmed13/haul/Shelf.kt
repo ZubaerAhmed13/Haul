@@ -23,6 +23,7 @@ object Shelf {
     /** Called away from the screen, whenever the engine has started or Haul was unlocked. */
     fun load() {
         moveIn()
+        Lock.look().join()
         val o = Engine.get("/api/shelf") ?: return
         marks = pages(o.optJSONArray("marks"))
         history = pages(o.optJSONArray("history"))
@@ -87,25 +88,24 @@ object Shelf {
     fun forgetAll() { marks = listOf(); history = listOf(); tabs = listOf(); ready = false }
 }
 
-/** Haul with a password locks itself after a while in the background, and hides its picture in the list of open apps. */
+/** Haul with a password locks itself after a while in the background. */
 object Lock {
     /** Minutes, or -1 without a password. */
     @Volatile var after = -1
+    @Volatile var forget = false
     private var left = 0L
 
-    fun paused() { left = System.currentTimeMillis() }
+    fun paused() { left = android.os.SystemClock.elapsedRealtime(); look() }
+
+    /** You may have changed the settings in the meantime. */
+    fun look() = kotlin.concurrent.thread(name = "lock") { Engine.get("/api/brief")?.let { after = it.optInt("lock_after", -1); forget = it.optBoolean("forget") } }
 
     /** True if it is locked now. */
     fun back(): Boolean {
-        if (after <= 0 || left == 0L || System.currentTimeMillis() - left < after * 60_000L) return false
-        left = 0
+        if (after <= 0 || left == 0L || android.os.SystemClock.elapsedRealtime() - left < after * 60_000L) return false
+        left = 0L
         Shelf.forgetAll()
         Thread { Engine.post("/api/lock") }.start()
         return true
-    }
-
-    fun hide(w: android.view.Window) {
-        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
-        if (after >= 0) w.addFlags(flag) else w.clearFlags(flag)
     }
 }

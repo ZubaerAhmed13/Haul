@@ -32,3 +32,50 @@ try:
     sys.exit('A sealed file was accepted under another name')
 except vault.Locked:
     print('Sign-ins are sealed, and open again after a restart')
+
+# a password for Haul, and one of its own for the history
+old = folder / 'old.enc'
+vault.private_write(old, vault.shut(v.key(), 'old.enc', b'from 1.6'))
+assert v.load(old) == 'from 1.6'
+v.set_password('', 'geheim')
+assert v.load(file) == 'TOPSECRET ü'
+w = vault.Vault(folder)
+assert w.sealed
+for f in (file, old):
+    try:
+        w.load(f)
+        sys.exit('Opened without the password')
+    except vault.Locked:
+        pass
+
+
+def wrong(do):
+    try:
+        do()
+    except vault.WrongPassword:
+        return True
+    sys.exit('A wrong password was accepted')
+
+
+wrong(lambda: w.unlock('x'))
+w.unlock('geheim')
+assert w.load(file) == 'TOPSECRET ü' and w.right('geheim') and not w.right('geheim ')
+h = vault.Diary(w, folder)
+h.add([{'url': 'https://a', 'title': 'A', 'at': 1}])
+h.set_password('', 'eins')
+h.close()
+assert h.locked
+h.add([{'url': 'https://b', 'title': 'B', 'at': 2}])  # still written down while it is locked
+try:
+    h.read()
+    sys.exit('The history opened without its password')
+except vault.Locked:
+    pass
+wrong(lambda: h.unlock('geheim'))
+h.unlock('eins')
+assert [x['title'] for x in h.read()] == ['B', 'A']
+assert not any(b'https' in p.read_bytes() for p in folder.iterdir())
+h.set_password('eins', '')
+w.set_password('geheim', '')
+assert len(h.read()) == 2 and not vault.Vault(folder).sealed
+print('Passwords: nothing opens without them, wrong ones are refused, and they can be taken away again')

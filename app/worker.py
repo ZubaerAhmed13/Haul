@@ -16,6 +16,8 @@ import threading
 import time
 import urllib.parse
 
+from files import HIDDEN, mark_downloaded, unique
+
 OUT = os.fdopen(os.dup(1), 'w', encoding='utf-8', buffering=1)
 sys.stdout = sys.stderr  # nothing else may write into the message channel
 _out_lock = threading.Lock()
@@ -528,7 +530,7 @@ def file_name(disp, url, ctype):
             pass
     if not name:
         name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rstrip('/').rsplit('/', 1)[-1])
-    name = re.split(r'[\\/]', name)[-1]
+    name = HIDDEN.sub('', re.split(r'[\\/]', name)[-1])
     name = sanitize_filename(name, restricted=False).strip(' .') or 'download'
     root, ext = os.path.splitext(name)
     if not ext and (guess := mimetypes.guess_extension(ctype or '')):
@@ -748,7 +750,7 @@ def download_pictures(spec, ydl, items):
         final = unique(os.path.join(folder, items[0]['name']))
         os.replace(os.path.join(spec['tmp'], items[0]['name']), final)
     else:
-        final = unique(os.path.join(folder, sanitize_filename(f"{items[0]['by']} {title}".strip()[:80]).strip(' .') or 'Pictures'))
+        final = unique(os.path.join(folder, sanitize_filename(HIDDEN.sub('', f"{items[0]['by']} {title}").strip()[:80]).strip(' .') or 'Pictures'))
         os.makedirs(final)
         for item in items:
             os.replace(os.path.join(spec['tmp'], item['name']), os.path.join(final, item['name']))
@@ -872,29 +874,6 @@ def probe(spec):
              thumb=save_thumb(ydl, spec, thumb) or save_thumb(ydl, spec, spec['opts'].get('poster'), {'Referer': spec['opts'].get('referer') or url}),
              qualities=describe(info), versions=versions(info), **languages(info), live=bool(info.get('is_live')),
              in_list=bool(re.search(r'[?&]list=', url)) and not spec.get('playlist'))
-
-
-def unique(path):
-    root, ext = os.path.splitext(path)
-    n = 2
-    while os.path.exists(path):
-        path = f'{root} ({n}){ext}'
-        n += 1
-    return path
-
-
-def mark_downloaded(path):
-    """Same mark a browser sets, so Windows and macOS still check the file."""
-    try:
-        if IS_WIN:
-            with open(path + ':Zone.Identifier', 'w') as f:
-                f.write('[ZoneTransfer]\nZoneId=3\n')
-        elif IS_MAC:
-            import subprocess
-            subprocess.run(['xattr', '-w', 'com.apple.quarantine', f'0081;{int(time.time()):x};Haul;', path],
-                           capture_output=True, timeout=10)
-    except Exception:
-        pass
 
 
 def mark_all(path):
@@ -1210,6 +1189,10 @@ def download_video(spec, yt_dlp, extras=True):
     opts['postprocessor_hooks'] = [on_post]
 
     class YDL(yt_dlp.YoutubeDL):
+        def prepare_filename(self, *a, **k):
+            path = super().prepare_filename(*a, **k)
+            return os.path.join(os.path.dirname(path), HIDDEN.sub('', os.path.basename(path))) if path else path
+
         def process_info(self, info):
             state['formats'] = info.get('requested_formats') or [info]
             meta(info)

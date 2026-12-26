@@ -175,7 +175,25 @@ class Popup:
 
 
 DEBUG = 9333
-jobs = lambda: json.loads((DATA / 'jobs.json').read_text())
+last = []
+
+
+def ask(path, body=None):
+    info = json.loads((DATA / 'port.json').read_text())
+    r = urllib.request.Request(f'http://127.0.0.1:{info["port"]}/api/{path}', None if body is None else json.dumps(body).encode(), {'X-Token': info['token']})
+    return json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=20))
+
+
+def jobs():
+    """Haul's own list, or what it was when Haul was last open: on the disk it is encrypted."""
+    global last
+    try:
+        last = ask('state')['jobs']
+    except OSError:
+        pass
+    return last
+
+
 FEED = '<title>Instagram</title>' + STYLE + ''.join(
     f'<article><a href="/user{n}/">user{n}</a><div><div><video muted></video></div></div><a href="/user{n}/p/CODE{n}xyz/">2 h</a></article>' for n in (1, 2))
 
@@ -317,10 +335,13 @@ with sync_playwright() as p:
     click(nth=1)
     check('finds Haul again after a restart, and says it waits for the VPN', message('Waiting for your VPN', 15), texts())
     check('feed: takes the post under the mouse', jobs()[0]['url'] == 'https://www.instagram.com/user2/p/CODE2xyz/', jobs()[0]['url'])
+    for j in jobs():
+        if j['status'] != 'done':
+            ask('job', {'id': j['id'], 'action': 'remove'})
+    jobs()
     haul.terminate()
     haul.wait(20)
     (DATA / 'settings.json').write_text(json.dumps({'folder': str(OUT), 'auto_update': False}))
-    (DATA / 'jobs.json').write_text(json.dumps([j for j in jobs() if j['status'] == 'done']))
 
     # Haul is closed: the message offers to open it, and the download carries on by itself
     page.goto(B + '/plain')
@@ -369,7 +390,8 @@ with sync_playwright() as p:
     pop = popup(B + '/adverts')
     text = pop.run('document.body.innerText')
     check('popup offers the film', 'The film' in text and '0:12' in text, text)
-    check('popup lists the advert as an alternative', '2 videos on this page' in text, text)
+    check('popup hides adverts, copies and pieces', not re.search(r'on this page|\bad\b|0:04', text) and '|' not in (rest := pop.run("[...document.querySelectorAll('.alt button')].map(b => b.textContent).join('|')")), (rest, text))
+    check('popup shows a picture of the video', pop.run("(() => { const c = document.querySelector('canvas'); if (!c) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; return new Set(d.filter((_, i) => i % 401 === 0)).size })()") > 20)
     pop.shot(ROOT / 'popup.png')
 
     def tap(selector):

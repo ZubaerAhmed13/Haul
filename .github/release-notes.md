@@ -11,6 +11,16 @@
 
 **Android:** open the file on the phone. Android asks once whether your browser may install apps: allow it, then go back and tap Install. If Play Protect warns that it doesn't know the app, that is because it isn't from the Play Store.
 
+**New in 1.7**
+- One click, one video: the Download button shows the video you are watching, with picture, name, length and quality. Adverts, copies and stream pieces are left out, and Haul refuses a file that turns out to be another video
+- Translator: pages in Haul's browser, also when you are signed in or the page forbids it, then text in pictures and subtitles. It runs on your device. The first time, a language is loaded from Mozilla (about 20 to 60 MB)
+- Safari: "Haul" in the Share menu and "Download with Haul" in the Services menu. Both stay, unlike the button in Safari, which Apple switches off again and again for apps that are not registered
+- Passwords: one for opening Haul, one for the browser history. A forgotten password can't be recovered
+- Your list, history, bookmarks and logs are now encrypted on the disk
+- Haul's browser opens sites encrypted first and asks before it uses an open connection
+- Haul's browser saves pictures, sounds and files that you open or play, also those a page makes itself
+- Settings in clear groups with less text, and a new logo
+
 **New in 1.6**
 - Haul's browser now looks and works like the browser you know. Mac and Windows: tabs in the title bar, a round address field, a start page with shortcuts, a menu with icons, and tabs on the side if you want them. Android: tab cards with previews, private tabs on their own page, a menu with round buttons, and the address bar at the bottom if you want it
 - Private tabs are dark, so you always see where you are

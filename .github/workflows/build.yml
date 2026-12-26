@@ -4,7 +4,7 @@
 name: Build
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     tags: ['v*']
     paths-ignore: ['**.md', 'tests/test_extension.py', 'tests/android_phone.py']
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -58,7 +58,7 @@ jobs:
         with: {name: mac-picture, path: shots, if-no-files-found: ignore}
   windows:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7

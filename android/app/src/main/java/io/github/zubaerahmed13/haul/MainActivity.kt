@@ -97,13 +97,22 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        Lock.back()
+        hide()
         Engine.start()
         js("window.haulResume?.()")
     }
 
     override fun onPause() {
+        Lock.paused()
         web.onPause()
         super.onPause()
+    }
+
+    /** With a password, the overview of open apps does not show your downloads. */
+    private fun hide() {
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(Lock.after < 0)
+        else if (Lock.after >= 0) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun look() {

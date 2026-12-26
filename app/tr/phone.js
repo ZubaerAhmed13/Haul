@@ -11,6 +11,12 @@ window.trStart = async (to, from) => {
   if (session) session.on = false
   code ||= await (await fetch('/tr/page.js')).text()
   const s = session = new T.Session({ run, shot: () => ask('shot'), code, to, from, tell: m => { if (session === s) tell(m) } })
+  const one = s.ask.bind(s)  // also the players and pages embedded in this one
+  s.ask = async call => {
+    const m = /^(\w+)\((.*)\)$/s.exec(call), all = await Promise.all([one(call), m && m[1] !== 'pictures' ? ask('frames', JSON.stringify({ call: m[1], args: JSON.parse(`[${m[2]}]`) })) : null])
+    let more = []; try { more = JSON.parse(all[1] || '[]') } catch {}
+    return [...all[0], ...more]
+  }
   s.start()
 }
 window.trStop = () => { session?.stop(); session = null }

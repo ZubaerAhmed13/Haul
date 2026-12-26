@@ -49,7 +49,8 @@ svg.i{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke
 #left #tabs{flex-direction:column;height:auto;gap:2px}#left .tab{width:100%;flex:none;height:36px;padding:0 6px 0 10px}#left .tab::before{inset:0!important;border-radius:10px!important}#left .tab::after{display:none!important}
 #left #plus{width:100%;height:36px;border-radius:10px;margin:0;display:flex;justify-content:flex-start;gap:9px;padding:0 10px}#left #plus::after{content:"New tab"}
 #strip2{display:flex;align-items:center;gap:8px;padding:7px 14px;background:var(--deck);border-bottom:1px solid var(--line)}#strip2 p{margin:0;flex:1}
-#strip2 input{width:260px;height:32px;border:1px solid var(--line);border-radius:6px;background:var(--ground);padding:0 10px;user-select:text;-webkit-user-select:text}
+#strip2 select{height:32px;border:1px solid var(--line);border-radius:6px;background:var(--ground);padding:0 8px;max-width:190px}#strip2 label{display:flex;align-items:center;gap:8px;white-space:nowrap}#strip2 input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--hull)}
+#strip2 input[type=text]{width:260px;height:32px;border:1px solid var(--line);border-radius:6px;background:var(--ground);padding:0 10px;user-select:text;-webkit-user-select:text}
 .b{border:1px solid var(--line);background:var(--deck);border-radius:6px;padding:6px 12px;font-weight:550}.b:hover{border-color:var(--hull)}.b.main{background:var(--hull);border-color:var(--hull);color:var(--on);font-weight:650}
 #hints{background:var(--deck);border-bottom:1px solid var(--line);padding:5px 8px}
 #hints button{display:flex;gap:10px;width:100%;height:36px;align-items:center;border:0;background:none;border-radius:6px;padding:0 12px;text-align:left}#hints button.on,#hints button:hover{background:var(--sunk)}

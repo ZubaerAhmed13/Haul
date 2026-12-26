@@ -212,6 +212,14 @@ try:
 
     # files that already exist are never touched
     video = wait(add(B + '/page/fast/clip.mp4'))
+    api('add', {'items': [{'url': B + '/fast/clip.mp4', 'expect': 5000}], 'opts': {}})
+    j = wait(api('state')['jobs'][0]['id'])
+    check('another video than the one you chose is refused', j['status'] == 'error' and j['error']['code'] == 'wrong' and not j.get('path'), j)
+    api('add', {'items': [{'url': B + '/fast/clip.mp4', 'expect': 12}], 'opts': {}})
+    j = wait(api('state')['jobs'][0]['id'])
+    check('and the right one is saved', j['status'] == 'done', j.get('error'))
+    s = api('study', {'items': [{'url': B + '/fast/dash.mpd', 'kind': 'mpd', 'ref': B + '/'}, {'url': 'file:///etc/passwd', 'kind': 'file'}]})
+    check('knows how long a stream is', len(s.get('items', [])) == 1 and 11.5 < s['items'][0]['length'] < 12.5 and s['items'][0]['res'] == 720, s)
     before = sha(video['path'])
     sound = wait(add(B + '/page/fast/clip.mp4', mode='audio', audio='mp3'))
     again = wait(add(B + '/page/fast/clip.mp4'))
@@ -343,8 +351,11 @@ try:
     try:
         proc.wait(15)
         check('quits when asked', True)
-        left = json.loads((DATA / 'jobs.json').read_text())
-        check('private mode forgets finished downloads', not [j for j in left if j['status'] == 'done'] and not list((DATA / 'thumbs').iterdir()), left)
+        check('the list on the disk is encrypted', not (DATA / 'jobs.json').exists() and not any(b'big.bin' in f.read_bytes() or b'clip.mp4' in f.read_bytes() for f in [*DATA.glob('*'), *(DATA / 'logs').glob('*')] if f.is_file()))
+        gone = not list((DATA / 'thumbs').iterdir())
+        boot()
+        left = api('state')['jobs']
+        check('private mode forgets finished downloads', gone and not [j for j in left if j['status'] == 'done'], left)
     except subprocess.TimeoutExpired:
         check('quits when asked', False)
 finally:

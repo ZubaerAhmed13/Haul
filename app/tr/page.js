@@ -2,7 +2,7 @@
 globalThis.__haulTr ||= (() => {
   'use strict'
   const me = Math.random().toString(36).slice(2, 8), was = new Map(), mine = new WeakMap(), jobs = new Map(), queue = new Set(), cues = new Map()
-  let on = false, count = 0, eyes = null, layer = null
+  let on = false, myTitle = null, count = 0, eyes = null, layer = null
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|CODE|KBD|SAMP|PRE|TEXTAREA|INPUT|SELECT|SVG|MATH|TEMPLATE|OBJECT|AUDIO|CANVAS)$/i
   const INLINE = /^(A|B|I|EM|STRONG|SPAN|U|S|SMALL|MARK|SUB|SUP|FONT|ABBR|CITE|Q|TIME|LABEL|BDI|BDO|INS|DEL)$/i
   const letters = t => /\p{L}{2,}|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(t)
@@ -16,6 +16,7 @@ globalThis.__haulTr ||= (() => {
   }
   /** Text that belongs to one sentence: a block whose children are only words, links and bold parts. */
   function add(node) {
+    if (node.parentElement?.tagName === 'TITLE') { if (document.title && document.title !== myTitle) queue.add('title'); return }
     if (!node.isConnected || skipped(node) || !letters(node.nodeValue) || mine.get(node) === node.nodeValue) return
     let box = node.parentElement
     while (box && INLINE.test(box.tagName) && box.parentElement && !SKIP.test(box.parentElement.tagName) && box.parentElement.childElementCount < 12) box = box.parentElement
@@ -81,7 +82,7 @@ globalThis.__haulTr ||= (() => {
     for (const { id, parts } of list) {
       const t = jobs.get(id); if (!t) continue
       jobs.delete(id)
-      if (t.title) { was.set('title', document.title); document.title = parts[0] }
+      if (t.title) { was.set('title', document.title); document.title = parts[0]; myTitle = document.title }
       else if (t.cue) { try { t.cue.text = parts[0] } catch {} }
       else if (t.name) { was.set(t.node, { ...was.get(t.node), [t.name]: t.name === 'value' ? t.node.value : t.node.getAttribute(t.name) }); t.name === 'value' ? t.node.value = parts[0] : t.node.setAttribute(t.name, parts[0]) }
       else t.nodes.forEach((n, i) => { if (!n || n.nodeValue !== t.seen[i] || parts[i] == null) return; if (!was.has(n)) was.set(n, n.nodeValue); mine.set(n, parts[i]); n.nodeValue = parts[i] })
@@ -91,7 +92,7 @@ globalThis.__haulTr ||= (() => {
   function stop() {
     on = false; eyes?.disconnect(); queue.clear(); boxes.clear(); jobs.clear(); attrs = []
     for (const [n, old] of was) try {
-      if (n === 'title') document.title = old
+      if (n === 'title') { if (document.title === myTitle) document.title = old; myTitle = null }
       else if (n.nodeType === 3) { if (mine.get(n) === n.nodeValue) n.nodeValue = old }
       else if (typeof old === 'string') { n.text = old; mine.delete(n) }
       else for (const [k, v] of Object.entries(old)) k === 'value' ? n.value = v : n.setAttribute(k, v)

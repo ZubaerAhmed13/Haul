@@ -441,6 +441,7 @@ window.haulSignedIn = async () => { await refresh(); if (found?.error) look(fals
 // A video picked in Haul's browser window.
 /** From everything the page has loaded, take the one video you are watching. */
 async function pickFrom(g) {
+  if (g.frames) g.seen = globalThis.HaulWatch.join(g.frames.map(x => { try { return typeof x === 'string' ? JSON.parse(x) : x } catch { return null } }))
   const C = globalThis.HaulChoose, seen = g.seen, m = seen?.media || null, title = C.title(m?.inside ? g.title : seen?.title || g.title, g.url)
   let items = g.found || []
   if (items.some(x => C.list(x.kind)) && !(m?.src && !(m.duration <= 65))) try {
@@ -955,8 +956,8 @@ let passFor = ''
 function drawLocks() {
   if (!S || S.locked) return
   const a = S.password, h = S.history_password
-  setText($('lockNow'), a ? 'Haul asks for your password.' : 'Everyone at this device can open Haul.'); setText($('lockSet'), a ? 'Change' : 'Set a password')
-  setText($('histNow'), h ? 'Only opens with your password.' : 'Everyone who opens Haul can see it.'); setText($('histSet'), h ? 'Change' : 'Set a password')
+  setText($('lockNow'), a ? 'Haul asks for your password.' : 'Anyone with this device can open Haul.'); setText($('lockSet'), a ? 'Change' : 'Set a password')
+  setText($('histNow'), h ? 'Only opens with your password.' : 'Anyone who opens Haul can see it.'); setText($('histSet'), h ? 'Change' : 'Set a password')
   $('lockRow').hidden = $('lockNowDo').hidden = !a
 }
 function askPass(what) {
@@ -974,7 +975,7 @@ $('lock').firstChild.onsubmit = async e => { e.preventDefault(); $('wrong').text
 $('lost').onclick = act(async () => { if (!confirm('Without the password nobody can open your list, sign-ins, bookmarks and history. Haul can only delete them and start fresh. Your downloaded files stay. Delete them now?')) return; await api('start-over', { what: 'haul' }); await refresh() })
 let touched = Date.now()
 for (const t of ['pointerdown', 'keydown', 'wheel']) addEventListener(t, () => { touched = Date.now() }, { passive: true, capture: true })
-async function idle() { const m = S?.settings.lock_after; if (!SHEET && S?.password && !S.locked && m && Date.now() - touched > m * 60000) { await api('lock', {}).catch(() => {}); document.querySelectorAll('dialog[open]').forEach(d => d.close()); refresh() } }
+async function idle() { const m = S?.settings.lock_after; if (!SHEET && !android &&  /* there the app itself looks at the clock */ S?.password && !S.locked && m && Date.now() - touched > m * 60000) { await api('lock', {}).catch(() => {}); document.querySelectorAll('dialog[open]').forEach(d => d.close()); refresh() } }
 setInterval(idle, 5000); document.addEventListener('visibilitychange', idle)
 $('closeSettings').onclick = () => $('settings').close()
 $('settings').onclick = e => { if (e.target === $('settings')) $('settings').close() }

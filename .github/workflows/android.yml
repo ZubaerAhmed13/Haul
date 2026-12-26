@@ -2,8 +2,8 @@
 name: Android
 on:
   push:
-    branches: [main, android]
-    paths: ['app/**', 'android/**', 'tests/android_phone.py', 'tests/test_gate.py', '.github/workflows/android.yml']
+    branches: [main, android, next]
+    paths: ['app/**', 'extension/*.js', 'android/**', 'tests/android_phone.py', 'tests/test_gate.py', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v4

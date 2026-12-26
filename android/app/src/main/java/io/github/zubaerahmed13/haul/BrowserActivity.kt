@@ -16,16 +16,19 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Bundle
 import android.os.Message
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -33,9 +36,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.ServiceWorkerController
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -63,6 +68,10 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Locale
+import kotlin.concurrent.thread
 
 /** A browser that notices which videos, sounds and files a page loads. */
 class BrowserActivity : Activity() {
@@ -78,7 +87,8 @@ class BrowserActivity : Activity() {
         // Video calls in a page could tell your real address in spite of a VPN. A browser for downloading does not need them.
         const val NO_CALLS = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
         // What the page itself knows. Android plays a video that it still remembers without announcing it again.
-        private const val ASK = "JSON.stringify([...document.querySelectorAll('video,audio')].map(m => ['m', m.currentSrc || m.src]).concat(performance.getEntriesByType('resource').map(r => ['r', r.name])).filter(x => /^https?:/.test(x[1]) && x[1].length < 6000).slice(-800))"
+        private const val ASK = "JSON.stringify([...document.querySelectorAll('video,audio')].map(m => ['m', m.currentSrc || m.src]).concat(performance.getEntriesByType('resource').map(r => ['r', r.name])).filter(x => /^https?:/.test(x[1]) && x[1].length < 6000).slice(-800).concat(/html|xml/.test(document.contentType) ? [] : [['t', document.contentType]]))"
+        private val LOCAL = Regex("""^[\d.]+$|^localhost$|^\[|\.(local|lan|home|internal|test|localhost|onion|box)$|^[^.]+$""", RegexOption.IGNORE_CASE)
         fun kindOf(url: Uri) = MEDIA.find(url.path ?: "")?.groupValues?.get(1)?.lowercase()
         fun isPiece(url: Uri) = PIECE.containsMatchIn(url.path ?: "")
     }
@@ -93,6 +103,12 @@ class BrowserActivity : Activity() {
         var desktop = false
         /** From the last time, loaded only when you open this tab. */
         var asleep = ""
+        val pages = Pages(web)
+        /** The address before Haul made it an encrypted one. */
+        var tried = ""
+        /** The language that you want to read, while this tab is being translated. */
+        var goal = ""
+        var type = ""
         /** For the overview of your tabs. Both only live in memory. */
         var icon: Bitmap? = null
         var look: Bitmap? = null
@@ -126,7 +142,18 @@ class BrowserActivity : Activity() {
     private var fullEnd: WebChromeClient.CustomViewCallback? = null
     private var upload: ValueCallback<Array<Uri>>? = null
     private var signin = ""
-    private var shut = false
+    /** Nothing is loaded yet: the VPN is missing, or the engine has not handed out your tabs. */
+    private var shut = true
+    private var wish: Intent? = null
+    private val insecure = HashSet<String>()
+    private lateinit var strip: LinearLayout
+    private lateinit var stripText: TextView
+    private lateinit var stripDo: TextView
+    private var translator: Translator? = null
+    private var translated: Tab? = null
+    private var words = JSONObject()
+    private var languages: JSONObject? = null
+    private val notNow = HashSet<String>()
     private val ads by lazy { assets.open("ads.txt").bufferedReader().readLines().filter { it.isNotBlank() }.toHashSet() }
     @Volatile private var blockAds = true
     private val watcher: () -> Unit = { applyNetwork() }
@@ -270,7 +297,7 @@ class BrowserActivity : Activity() {
             elevation = dp(6).toFloat()
             stateListAnimator = null
             background = RippleDrawable(ColorStateList.valueOf(0x33000000), GradientDrawable().apply { setColor(getColor(R.color.buoy)); cornerRadius = dp(18).toFloat() }, null)
-            setOnClickListener { if (signin.isNotEmpty()) leave() else askPage(tab) { if (!isFinishing) showFound() } }
+            setOnClickListener { if (signin.isNotEmpty()) leave() else watching() }
         }
         findField = EditText(this).apply {
             hint = "Find in this page"
@@ -293,6 +320,16 @@ class BrowserActivity : Activity() {
             addView(image(R.drawable.ic_forward, 0, "Next") { if (!shut) tab.web.findNext(true) }.apply { rotation = 90f }, dp(46), dp(52))
             addView(image(R.drawable.ic_close, 0, "Close the search") { endSeek() }, dp(46), dp(52))
         }
+        stripText = text("", 15f, 0)
+        stripDo = text("", 15f, 0, true).apply { gravity = Gravity.CENTER; setPadding(dp(12), 0, dp(12), 0); background = touch(null, 20) }
+        strip = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            addView(image(R.drawable.ic_words, 0, "Translation") {}.apply { isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, dp(46), dp(48))
+            addView(stripText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(stripDo, LinearLayout.LayoutParams(WRAP_CONTENT, dp(44)))
+            addView(image(R.drawable.ic_close, 0, "Close the translation") { if (words.optString("state") == "offer") notNow.add(words.optString("from")); endWords() }, dp(46), dp(48))
+        }
         body = FrameLayout(this).apply {
             addView(holder, MATCH_PARENT, MATCH_PARENT)
             addView(grab, FrameLayout.LayoutParams(WRAP_CONTENT, dp(56), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(18), dp(20)) })
@@ -304,20 +341,31 @@ class BrowserActivity : Activity() {
         arrange()
         dress()
         Engine.watchers.add(watcher)
-        shut = !Engine.browserAllowed
-        if (!shut) wake()
+        wish = intent
+        Shelf.ready = false
         applyNetwork()
-        start(intent)
+        thread(name = "shelf") {
+            for (i in 1..150) {
+                Shelf.load()
+                if (Shelf.ready || isDestroyed) break
+                if (Engine.get("/api/brief")?.optBoolean("locked") == true) return@thread runOnUiThread { leaveQuietly() }
+                Thread.sleep(200)
+            }
+            runOnUiThread { if (!isDestroyed) applyNetwork() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        start(intent)
+        wish = intent
+        start()
     }
 
-    private fun start(i: Intent?) {
+    private fun start() {
+        val i = wish
         signin = i?.getStringExtra("signin") ?: ""
         if (shut) return
+        wish = null
         if (signin.isNotEmpty()) open("https://www.$signin/") else i?.getStringExtra("url")?.let { load(it) }
         paint()
     }
@@ -326,14 +374,16 @@ class BrowserActivity : Activity() {
     private fun arrange() {
         column.removeAllViews()
         val low = Engine.prefs().getBoolean("bar_low", false)
-        val parts = listOf(bar to WRAP_CONTENT, seek to WRAP_CONTENT, progress to dp(4), body to 0)
+        val parts = listOf(bar to WRAP_CONTENT, seek to WRAP_CONTENT, strip to WRAP_CONTENT, progress to dp(4), body to 0)
         for ((v, h) in if (low) parts.reversed() else parts) column.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, h, if (h == 0) 1f else 0f).apply { if (v === progress) { marginStart = dp(8); marginEnd = dp(8) } })
     }
 
     /** Gives everything around the page its colours. */
     private fun dress() {
         val k = skin
-        for (v in listOf(root, bar, seek)) v.setBackgroundColor(k.top)
+        for (v in listOf(root, bar, seek, strip)) v.setBackgroundColor(k.top)
+        stripText.setTextColor(k.ink)
+        stripDo.setTextColor(k.accent)
         pill.background = shape(k.pill, 23)
         address.setTextColor(k.ink)
         address.setHintTextColor(k.soft)
@@ -342,7 +392,7 @@ class BrowserActivity : Activity() {
         findField.setHintTextColor(k.soft)
         count.setTextColor(k.ink)
         count.background = shape(Color.TRANSPARENT, 6).apply { setStroke(dp(2), k.ink) }
-        for (group in listOf(bar, seek, pill)) for (i in 0 until group.childCount) (group.getChildAt(i) as? ImageButton)?.imageTintList = ColorStateList.valueOf(k.ink)
+        for (group in listOf(bar, seek, pill, strip)) for (i in 0 until group.childCount) (group.getChildAt(i) as? ImageButton)?.imageTintList = ColorStateList.valueOf(k.ink)
         progress.invalidate()
         edges(k, if (k.dark || Engine.prefs().getBoolean("bar_low", false)) k.top else getColor(R.color.ground))
     }
@@ -378,7 +428,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun uncover() {
-        cover?.let { root.removeView(it) }
+        cover?.let { root.removeView(it); if (it.tag == "history") Shelf.shut() }
         cover = null
         column.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         if (::pill.isInitialized) dress()
@@ -411,7 +461,7 @@ class BrowserActivity : Activity() {
         override fun getFilter() = object : Filter() {
             override fun performFiltering(typed: CharSequence?): FilterResults {
                 val words = typed.toString().lowercase().split(' ').filter { it.isNotEmpty() }
-                val all = if (words.isEmpty()) listOf() else (pagesOf("bookmarks") + pagesOf("history")).distinctBy { it.second }
+                val all = if (words.isEmpty()) listOf() else (pagesOf("marks") + pagesOf("history")).distinctBy { it.second }
                     .filter { p -> words.all { it in (p.first + " " + p.second).lowercase() } }.take(6)
                 return FilterResults().apply { values = all; count = all.size }
             }
@@ -455,6 +505,7 @@ class BrowserActivity : Activity() {
             mediaPlaybackRequiresUserGesture = true
             setSupportMultipleWindows(true)
             setGeolocationEnabled(false)
+            safeBrowsingEnabled = !Engine.needVpn  // it asks Google, and past your VPN
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = userAgentString.replace("; wv", "").replace(Regex("""Version/[\d.]+ """), "")
             // Otherwise every website would be told the internal name of this app. Few phones can do this yet.
@@ -465,6 +516,7 @@ class BrowserActivity : Activity() {
         jar(t).setAcceptThirdPartyCookies(w, false)
         w.webViewClient = Client(t)
         w.webChromeClient = Chrome(t)
+        if (secret) w.settings.saveFormData = false
         w.setDownloadListener { url, agent, disposition, type, length -> file(t, url, agent, disposition, type, length) }
         w.setOnLongClickListener { pressed(w) }
         w.settings.blockNetworkLoads = !Engine.browserAllowed
@@ -484,23 +536,22 @@ class BrowserActivity : Activity() {
 
     /** The tabs from the last time, unless you chose to forget everything. */
     private fun wake() {
-        val a = try { JSONArray(Engine.prefs().getString("tabs", "[]")) } catch (_: Exception) { JSONArray() }
-        for (i in 0 until minOf(a.length(), 11)) a.getJSONObject(i).let { o ->
-            tabs.add(make().apply { asleep = o.getString("url"); url = asleep; title = o.getString("title") })
-        }
+        for (o in Shelf.tabs.take(11)) tabs.add(make().apply { asleep = o.url; url = asleep; title = o.title })
         if (tabs.isEmpty()) open(null) else show(tabs[Engine.prefs().getInt("tab", 0).coerceIn(tabs.indices)])
     }
 
     private fun sleep() {
         if (shut) return
         val real = tabs.filter { it.url.startsWith("http") && !it.secret }
-        Engine.prefs().edit().putString("tabs", JSONArray(real.map { JSONObject().put("url", it.url).put("title", it.title) }).toString())
-            .putInt("tab", maxOf(0, real.indexOf(tab))).apply()
+        Shelf.keepTabs(real.map { Shelf.Page(it.title, it.url) })
+        Engine.prefs().edit().putInt("tab", maxOf(0, real.indexOf(tab))).apply()
     }
 
     private fun show(t: Tab) {
         if (::tab.isInitialized && tab !== t) { snap(tab); tab.web.onPause(); endSeek(); endSheet() }
         tab = t
+        hide()
+        showWords()
         progress.part = 100
         dress()
         holder.removeAllViews()
@@ -512,6 +563,7 @@ class BrowserActivity : Activity() {
 
     private fun close(t: Tab) {
         val i = tabs.indexOf(t)
+        if (translated === t) endWords(false)
         tabs.remove(t)
         holder.removeView(t.web)
         t.web.destroy()
@@ -637,7 +689,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun home(t: Tab) {
-        val saved = pagesOf("bookmarks")
+        if (translated === t) endWords(false)
+        val saved = pagesOf("marks")
         val sites = (saved + listOf("YouTube" to "https://m.youtube.com/", "Instagram" to "https://www.instagram.com/", "TikTok" to "https://www.tiktok.com/",
             "Facebook" to "https://m.facebook.com/", "X" to "https://x.com/", "Reddit" to "https://www.reddit.com/", "Vimeo" to "https://vimeo.com/", "Pinterest" to "https://www.pinterest.com/")).distinctBy { short(it.second) }.take(8)
         val k = skin(t.secret)
@@ -648,18 +701,22 @@ class BrowserActivity : Activity() {
         t.title = if (t.secret) "Private tab" else "New tab"
         val tiles = sites.joinToString("") { (n, u) -> "<a class=t href=\"${safe(u)}\"><i style=\"background:${css(hues[(short(u).hashCode() and 0x7fffffff) % hues.size])}\">${safe((n.firstOrNull { it.isLetterOrDigit() } ?: '•').uppercase())}</i><span>${safe(n)}</span></a>" }
         val last = if (t.secret) "" else pagesOf("history").filter { p -> sites.none { it.second == p.second } }.take(4).joinToString("") { (n, u) -> "<a class=r href=\"${safe(u)}\"><b>${safe(n)}</b><small>${safe(short(u))}</small></a>" }
-        val words = if (t.secret) "<h2>You are in a private tab</h2><p>Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it.</p><br>" else ""
+        val note = if (t.secret) "<h2>You are in a private tab</h2><p>Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it.</p><br>" else ""
         t.web.setBackgroundColor(k.top)
         t.web.loadDataWithBaseURL(null, """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>${t.title}</title>
             <style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;padding:9vh 18px 110px;background:${css(k.top)};color:${css(k.ink)};font:16px/1.45 sans-serif}a{color:inherit;text-decoration:none}
-            h1{font-size:46px;letter-spacing:-2px;text-align:center;margin:0 0 26px;line-height:1}h1 u{text-decoration:none;color:${css(getColor(R.color.buoy))}}h2{font-size:18px;margin:26px 0 10px}p{margin:0;color:${css(k.soft)}}
+            h1{text-align:center;margin:0 0 22px;line-height:0}h1 img{width:210px;height:auto}h2{font-size:18px;margin:26px 0 10px}p{margin:0;color:${css(k.soft)}}
             .s{display:flex;align-items:center;height:58px;border-radius:29px;background:${css(k.pill)};color:${css(k.soft)};padding:0 22px;font-size:17px;margin-bottom:28px}
             .g{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 6px}.t{text-align:center;overflow:hidden}.t i{display:grid;place-items:center;width:54px;height:54px;border-radius:50%;margin:0 auto 7px;color:#fff;font:600 22px sans-serif}
             .t span{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.c{background:${css(k.card)};border-radius:22px;padding:6px 18px;margin-top:10px}.r{display:block;padding:11px 0;overflow:hidden}.r+.r{border-top:1px solid ${css(k.line)}}
             .r b,.r small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.r small{color:${css(k.soft)};font-size:13px}.d{display:block;background:${css(k.card)};border-radius:22px;padding:16px 18px;margin-top:28px;font-weight:500}</style>
-            <h1>Haul<u>.</u></h1><a class=s href="haul:search">Search or enter an address</a>$words<div class=g>$tiles</div>
+            <h1><img alt=Haul src="data:image/webp;base64,${if (k.dark) dark else light}"></h1><a class=s href="haul:search">Search or enter an address</a>$note<div class=g>$tiles</div>
             <a class=d href="haul:downloads">Your downloads</a>${if (last.isEmpty()) "" else "<h2>Visited last</h2><div class=c>$last</div>"}""", "text/html", "utf-8", null)
     }
+
+    private fun picture(file: String) = Base64.encodeToString(assets.open(file).use { it.readBytes() }, Base64.NO_WRAP)
+    private val light by lazy { picture("light.webp") }
+    private val dark by lazy { picture("dark.webp") }
 
     // loading
 
@@ -683,20 +740,53 @@ class BrowserActivity : Activity() {
         address.dismissDropDown()
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(address.windowToken, 0)
         address.clearFocus()
-        tab.url = url
-        tab.web.loadUrl(url)
+        val better = upgrade(url)
+        tab.tried = if (better != null) url else ""
+        tab.url = better ?: url
+        tab.web.loadUrl(tab.url)
+        if (better != null) patience(tab)
         tab.web.requestFocus()
         paint()
     }
 
+    /** The encrypted address for one without encryption, except for devices in your own network. */
+    private fun upgrade(url: String): String? {
+        val u = Uri.parse(url)
+        val host = u.host ?: return null
+        if (u.scheme?.lowercase() != "http" || u.port != -1 || host in insecure || LOCAL.containsMatchIn(host)) return null
+        return "https" + url.substring(4)
+    }
+
+    /** Some old sites do not even say no to an encrypted connection. */
+    private fun patience(t: Tab) { val url = t.tried; t.web.postDelayed({ if (t.tried == url && t in tabs && t.web.progress <= 10) { t.web.stopLoading(); plain(t) } }, 9000) }
+
+    /** The site has no encrypted connection. Then you decide. */
+    private fun plain(t: Tab) {
+        val url = t.tried
+        t.tried = ""
+        if (url.isEmpty() || isFinishing || t !== tab) return
+        AlertDialog.Builder(this).setTitle("No encrypted connection").setMessage("${short(url)} does not offer an encrypted connection. Others in your network can read and change what you see there.")
+            .setNegativeButton("Go back", null).setPositiveButton("Open it anyway") { _, _ -> insecure.add(Uri.parse(url).host ?: ""); load(url) }.show()
+    }
+
+    /** Keeps your pages out of the overview of open apps, if you use a password or a private tab. */
+    private fun hide() {
+        val on = Lock.after >= 0 || ::tab.isInitialized && tab.secret
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!on)
+        else if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     /** Without the VPN that you asked for, no page may stay alive: even a stopped page can load something again. */
     fun applyNetwork() = runOnUiThread {
-        val ok = Engine.browserAllowed
+        val ok = Engine.browserAllowed && Shelf.ready
+        blocked.text = if (Engine.browserAllowed) "One moment" else "Connect your VPN first.\n\nYou told Haul to use only your VPN or Tor, and this browser would use your normal connection."
+        tabs.forEach { it.web.settings.safeBrowsingEnabled = !Engine.needVpn }
         ServiceWorkerController.getInstance().serviceWorkerWebSettings.blockNetworkLoads = !ok
         if (privatePossible && PRIVATE in ProfileStore.getInstance().allProfileNames) ProfileStore.getInstance().getProfile(PRIVATE)?.serviceWorkerController?.serviceWorkerWebSettings?.blockNetworkLoads = !ok
         if (!ok && !shut) {
             sleep()
             endSheet()
+            endWords(false)
             seek.visibility = View.GONE
             shut = true
             endFull()
@@ -712,6 +802,8 @@ class BrowserActivity : Activity() {
         } else if (ok && shut) {
             shut = false
             wake()
+            start()
+            if (wish == null) paint()
         }
         blocked.visibility = if (ok) View.GONE else View.VISIBLE
     }
@@ -727,8 +819,8 @@ class BrowserActivity : Activity() {
         homeButton.contentDescription = if (signin.isNotEmpty()) "Cancel" else "Home"
         val known = KNOWN.containsMatchIn(Uri.parse(tab.url).host ?: "")
         val n = synchronized(tab.found) { tab.found.size }
-        grab.text = if (signin.isNotEmpty()) "I am signed in" else if (n > 0) "Download ($n)" else "Download"
-        grab.visibility = if (sheet == null && !address.hasFocus() && (signin.isNotEmpty() || n > 0 || known)) View.VISIBLE else View.GONE
+        grab.text = if (signin.isNotEmpty()) "I am signed in" else "Download"
+        grab.visibility = if (sheet == null && !address.hasFocus() && (signin.isNotEmpty() || n > 0 || known || tab.type.isNotEmpty())) View.VISIBLE else View.GONE
     }
 
     private fun note(t: Tab, u: Uri, kind: String, ref: String) {
@@ -745,6 +837,7 @@ class BrowserActivity : Activity() {
             if (t.url == page && t in tabs) try {
                 val all = JSONArray(JSONArray("[$answer]").getString(0))
                 for (i in 0 until all.length()) {
+                    if (all.getJSONArray(i).getString(0) == "t") { t.type = all.getJSONArray(i).getString(1).take(60); if (t === tab) paint(); continue }
                     val u = Uri.parse(all.getJSONArray(i).getString(1))
                     val kind = kindOf(u) ?: if (all.getJSONArray(i).getString(0) == "m") "video" else continue
                     note(t, u, kind, page)
@@ -785,7 +878,13 @@ class BrowserActivity : Activity() {
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val u = request.url
-            if (u.scheme == "http" || u.scheme == "https") return false
+            if (u.scheme == "http" || u.scheme == "https") {
+                val better = if (request.isForMainFrame) upgrade(u.toString()) else null
+                if (better == null) return false
+                if (t.tried == u.toString()) { view.stopLoading(); plain(t) }  // the site sends you back to the open connection
+                else { t.tried = u.toString(); view.loadUrl(better); patience(t) }
+                return true
+            }
             if (u.scheme == "haul") {  // only the start page has such links
                 if (t.url.isEmpty() && t === tab) if (u.schemeSpecificPart == "downloads") leave() else {
                     address.requestFocus()
@@ -802,7 +901,9 @@ class BrowserActivity : Activity() {
             t.icon = null
             view.setBackgroundColor(Color.WHITE)
             t.emptied = false
+            t.type = ""
             t.url = url
+            if (translated === t) { translator?.js("trGone()"); translated = null; hideWords() }
             if (t === tab) paint()
         }
 
@@ -812,9 +913,20 @@ class BrowserActivity : Activity() {
             if (t === tab) paint()
         }
 
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) { if (request.isForMainFrame && t.tried.isNotEmpty()) plain(t) }
+
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            handler.cancel()
+            if (t.tried.isNotEmpty()) plain(t)
+            else if (t === tab && error.url == t.url && !isFinishing) AlertDialog.Builder(this@BrowserActivity).setTitle("This connection is not safe")
+                .setMessage("${short(t.url)} could not prove who it is. Someone may be between you and the site, so Haul does not open it.").setPositiveButton("Close", null).show()
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
             if (url.startsWith("http")) {
-                if (!t.secret) remember(view.title ?: "", url)
+                if (t.url == url && view.progress == 100) t.tried = ""
+                if (!t.secret && !Lock.forget) Shelf.visit(view.title ?: "", url)
+                foreign(t)
                 askPage(t)
                 view.postDelayed({ askPage(t) }, 2000)
             }
@@ -885,42 +997,189 @@ class BrowserActivity : Activity() {
 
     // downloading
 
-    private fun showFound() {
+    /** The one video, sound, picture or file that you see now. The sheet decides, with everything the page has loaded. */
+    private fun watching() {
         val t = tab
-        val list = synchronized(t.found) { t.found.values.toList() }.sortedBy { listOf("m3u8", "mpd").indexOf(it.kind).let { i -> if (i < 0) 9 else i } }
-        val known = KNOWN.containsMatchIn(Uri.parse(t.url).host ?: "")
-        val name = { f: Found -> (Uri.parse(f.url).lastPathSegment ?: "video").take(50) + when (f.kind) { "m3u8", "mpd" -> "\nVideo, all qualities"; "video" -> "\nVideo or sound"; else -> "\n${f.kind.uppercase()} file" } }
-        if (list.count { it.kind == "m3u8" || it.kind == "mpd" } == 1 && list.size == 1) return pick(t, list[0])
-        val names = listOf("This page\nHaul looks for the video and its qualities") + list.map(name)
-        if (known && list.isEmpty()) return choose(JSONObject().put("page", true).put("url", t.url))
-        AlertDialog.Builder(this).setTitle("Download").setItems(names.toTypedArray()) { _, i ->
-            if (i == 0) choose(JSONObject().put("page", true).put("url", t.url)) else pick(t, list[i - 1])
+        if (shut || t.url.isEmpty()) return
+        askPage(t) { t.pages.look { frames ->
+            if (isFinishing || t !== tab) return@look
+            val all = frames.mapNotNull { try { JSONObject(it) } catch (_: Exception) { null } }
+            val found = synchronized(t.found) { t.found.values.toList() }.map { f -> JSONObject().put("url", f.url).put("ref", if (f.ref.startsWith("http")) f.ref else t.url)
+                .put("kind", if (f.kind == "m3u8" || f.kind == "mpd") f.kind else "file").put("sound", f.kind in setOf("mp3", "m4a", "flac", "ogg")).put("size", 0) }
+            fun go() { if (!isFinishing && t === tab) choose(JSONObject().put("look", true).put("url", t.url).put("title", t.web.title ?: "").put("agent", t.web.settings.userAgentString)
+                .put("frames", JSONArray(all)).put("found", JSONArray(found))) }
+            val media = all.firstOrNull { it.optBoolean("top") }?.optJSONObject("media")
+            val rect = media?.optJSONArray("rect")
+            if (media == null || rect == null || media.optString("shot").isNotEmpty() || media.optBoolean("sound") || media.optInt("area") < 9000) return@look go()
+            // The site does not let itself be copied, so this is a small piece of what is on your screen.
+            val k = t.web.width / (all.first { it.optBoolean("top") }.optJSONArray("view")?.optDouble(0) ?: 400.0).coerceAtLeast(1.0)
+            val box = android.graphics.Rect((rect.optDouble(0) * k).toInt(), (rect.optDouble(1) * k).toInt(), ((rect.optDouble(0) + rect.optDouble(2)) * k).toInt(), ((rect.optDouble(1) + rect.optDouble(3)) * k).toInt())
+            photo(t, box, 320) { if (it.isNotEmpty()) media.put("shot", it); go() }
+        } }
+    }
+
+    /** A picture of the page as you see it now, or of a part of it. */
+    private fun photo(t: Tab, part: android.graphics.Rect?, wide: Int, then: (String) -> Unit) {
+        val w = t.web
+        val at = IntArray(2).also { w.getLocationInWindow(it) }
+        val r = android.graphics.Rect(part ?: android.graphics.Rect(0, 0, w.width, w.height))
+        if (!r.intersect(0, 0, w.width, w.height) || r.width() < 40 || r.height() < 30 || w.parent == null) return then("")
+        val size = if (wide > 0) wide else r.width()
+        try {
+            r.offset(at[0], at[1])
+            val b = Bitmap.createBitmap(size, maxOf(1, size * r.height() / r.width()), Bitmap.Config.ARGB_8888)
+            android.view.PixelCopy.request(window, r, b, { ok ->
+                val out = ByteArrayOutputStream()
+                val dark = ok != android.view.PixelCopy.SUCCESS || wide > 0 && (0 until b.width step 9).all { x -> (0 until b.height step 9).all { y -> b.getPixel(x, y).let { maxOf(Color.red(it), Color.green(it), Color.blue(it)) < 25 } } }
+                if (!dark) b.compress(Bitmap.CompressFormat.JPEG, if (wide > 0) 75 else 90, out)
+                then(if (dark) "" else "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+            }, w.handler ?: return then(""))
+        } catch (_: IllegalArgumentException) { then("") } catch (_: OutOfMemoryError) { then("") }
+    }
+
+    /** A file that exists only inside the page. */
+    private fun made(t: Tab, url: String, name: String) {
+        fun save(data: String) = thread {
+            val done = try {
+                val raw = if (data.substringBefore(',').endsWith(";base64")) Base64.decode(data.substringAfter(','), Base64.DEFAULT) else Uri.decode(data.substringAfter(',')).toByteArray()
+                Engine.post("/api/made", raw, mapOf("X-Name" to Uri.encode(name.take(150)))) ?: JSONObject().put("error", "Haul does not answer. Try again.")
+            } catch (_: IllegalArgumentException) { JSONObject().put("error", "This file could not be read.") }
+            runOnUiThread { say(done.optString("error").ifEmpty { "Saved: ${done.optString("name")}" }) }
+        }
+        AlertDialog.Builder(this).setTitle("Save this file?").setMessage("$name\n\n${short(t.url)} has made this file itself.").setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+            if (url.startsWith("data:")) save(url) else t.pages.file(url) { m -> if (m?.has("data") == true) save(m.getString("data")) else say(if (m?.has("big") == true) "This file is too large to take it out of the page." else "The page did not hand out this file.") }
         }.show()
     }
 
-    private fun pick(t: Tab, f: Found) = choose(JSONObject().put("url", f.url).put("ref", if (f.ref.startsWith("http")) f.ref else t.url).put("title", t.web.title ?: "Video")
-        .put("agent", t.web.settings.userAgentString).put("cookies", cookies(f.url)))
+    // translating
+
+    private val mine get() = Engine.prefs().getString("tr_to", "").orEmpty().ifEmpty { Locale.getDefault().language.ifEmpty { "en" } }
+    private val always get() = Engine.prefs().getStringSet("tr_always", emptySet())!!
+    private fun tongue(code: String) = Locale.forLanguageTag(code).getDisplayName(Locale.ENGLISH).ifEmpty { code }
+
+    /** Offers the translation of a page in another language, or starts it if you wished so. */
+    private fun foreign(t: Tab) {
+        if (shut || translated === t) return
+        t.web.evaluateJavascript("(document.documentElement.lang || document.querySelector('meta[http-equiv=\"content-language\" i]')?.content || '')") { a ->
+            val code = a.trim('"').lowercase().substringBefore('-').substringBefore('_').filter { it in 'a'..'z' }
+            if (t !in tabs || t !== tab || translated === t || code.length !in 2..3) return@evaluateJavascript
+            val again = t.goal
+            if (again.isNotEmpty() && code != again) translate(t, again)
+            else if (code != mine && code in always) translate(t)
+            else if (code != mine && code !in notNow && signin.isEmpty() && code == Locale.forLanguageTag(code).language && tongue(code) != code) { words = JSONObject().put("state", "offer").put("from", code); showWords() }
+        }
+    }
+
+    private fun translate(t: Tab, to: String = mine, from: String = "") {
+        if (shut || t.url.isEmpty()) return
+        translator?.let { if (it.round != Engine.round) { it.end(); translator = null } }
+        translated = t
+        t.goal = to
+        words = JSONObject().put("state", "looking")
+        val tr = translator ?: Translator(this, { translated?.pages }, { back -> translated?.let { photo(it, null, 0, back) } ?: back("") }) { m -> heard(m) }.also { translator = it }
+        tr.start(to, from)
+        showWords()
+    }
+
+    private fun heard(m: JSONObject) {
+        if (m.optBoolean("gone")) { translator?.end(); translator = null }
+        when (m.optString("state")) {
+            "languages" -> languages = m
+            "off" -> {}
+            else -> if (translated != null) {
+                words = m
+                if (m.optString("state") == "on" && languages == null) translator?.js("trLanguages()")
+                if (m.optString("note").isNotEmpty()) say(m.optString("note"))
+                showWords()
+            }
+        }
+    }
+
+    private fun hideWords() { words = JSONObject(); strip.visibility = View.GONE }
+
+    private fun endWords(back: Boolean = true) {
+        if (back) translator?.js("trStop()")
+        translated?.goal = ""
+        translated = null
+        // The languages need much memory. If you go on translating, they are there again within a second.
+        translator?.let { old -> translator = null; if (back) root.postDelayed({ old.end() }, 1500) else old.end() }
+        hideWords()
+    }
+
+    private fun showWords() {
+        if (!::strip.isInitialized) return
+        val state = words.optString("state")
+        if (state.isEmpty() || ::tab.isInitialized && translated != null && translated !== tab) { strip.visibility = View.GONE; return }
+        if (state == "offer" && translated != null) return
+        val from = words.optString("from")
+        val mb = { k: String -> Math.round(words.optDouble(k, 0.0) / 1e6) }
+        stripText.text = when (state) {
+            "offer" -> "This page is in ${tongue(from)}"
+            "loading" -> if (words.optDouble("total", 0.0) > 0) "Loading ${tongue(from)}, ${mb("done")} of ${mb("total")} MB" else "Starting the translator"
+            "on" -> "${tongue(from)} to ${tongue(words.optString("to"))}"
+            "reading" -> words.optString("text")
+            "unknown" -> "Which language is this?"
+            "same" -> "This page is already in ${tongue(words.optString("to"))}"
+            "error" -> words.optString("error")
+            else -> "Looking at the language"
+        }
+        stripText.isSingleLine = state != "error"
+        stripDo.text = when (state) { "offer" -> "Translate"; "on" -> "Options"; "unknown", "same" -> "Choose"; "error" -> "Try again"; else -> "" }
+        stripDo.visibility = if (stripDo.text.isEmpty()) View.GONE else View.VISIBLE
+        stripDo.setOnClickListener {
+            when (state) {
+                "offer" -> translate(tab)
+                "on" -> options()
+                "unknown", "same" -> language("The page is in", false)
+                "error" -> translated?.let { translate(it, it.goal) }
+            }
+        }
+        strip.visibility = View.VISIBLE
+    }
+
+    private fun options() {
+        val from = words.optString("from")
+        val list = mutableListOf<Pair<String, () -> Unit>>("Translate the text in pictures" to { translator?.js("trPictures()"); Unit })
+        if (words.optInt("tracks") > 0) list.add("Translate the subtitles" to { translator?.js("trSubtitles()"); Unit })
+        list.add("Into another language" to { language("Translate into", true) })
+        list.add("The page is in another language" to { language("The page is in", false) })
+        list.add((if (from in always) "Do not always translate ${tongue(from)}" else "Always translate ${tongue(from)}") to {
+            Engine.prefs().edit().putStringSet("tr_always", if (from in always) always - from else always + from).apply()
+        })
+        list.add("Show the original" to { endWords() })
+        AlertDialog.Builder(this).setTitle("Translation").setItems(list.map { it.first }.toTypedArray()) { _, i -> list[i].second() }.show()
+    }
+
+    private fun language(title: String, to: Boolean) {
+        val t = translated ?: return
+        val some = languages?.optJSONArray(if (to) "to" else "from")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: listOf("de", "en", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "uk", "ar", "hi", "ja", "ko", "zh")
+        val sorted = some.sortedBy { tongue(it) }
+        AlertDialog.Builder(this).setTitle(title).setItems(sorted.map { tongue(it) }.toTypedArray()) { _, i ->
+            if (to) { Engine.prefs().edit().putString("tr_to", sorted[i]).apply(); translate(t, sorted[i], words.optString("from")) } else translate(t, t.goal.ifEmpty { mine }, sorted[i])
+        }.show()
+    }
 
     /** The sign-in for exactly this address, so that a video for members can be loaded. */
-    private fun cookies(url: String): JSONArray {
+    private fun cookies(url: String, own: CookieManager? = if (tab.secret) jar(tab) else null): JSONArray {
         val u = Uri.parse(url)
-        val mine = if (tab.secret) jar(tab).getCookie(url).orEmpty().split("; ").filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') } else Cookies.of(url)
+        val mine = if (own != null) own.getCookie(url).orEmpty().split("; ").filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') } else Cookies.of(url)
         return JSONArray(mine.map { (k, v) ->
             JSONObject().put("name", k).put("value", v).put("domain", u.host ?: "").put("path", "/").put("secure", u.scheme == "https")
         })
     }
 
     private fun file(t: Tab, url: String, agent: String, disposition: String?, type: String?, length: Long) {
-        if (!url.startsWith("http")) return say("The page makes this file itself, so Haul can't load it.")
+        if (url.startsWith("blob:") || url.startsWith("data:")) return made(t, url, URLUtil.guessFileName("https://x/" + (if (url.startsWith("data:")) "" else url.substringAfterLast('/')), disposition, type))
+        if (!url.startsWith("http")) return say("Haul can't load this kind of link.")
         choose(JSONObject().put("file", true).put("url", url).put("ref", t.url.ifEmpty { url }).put("title", URLUtil.guessFileName(url, disposition, type))
-            .put("size", length).put("agent", agent).put("cookies", cookies(url)))
+            .put("size", length).put("type", type ?: "").put("agent", agent).put("cookies", cookies(url)))
         if (t.web.copyBackForwardList().size == 0 && tabs.size > 1) close(t)  // a tab that was only opened for the file
     }
 
     private fun choose(m: JSONObject) {
         val url = m.getString("url")
-        if (m.optBoolean("page") && !url.startsWith("magnet:")) {
-            if (tab.secret) m.put("cookies", cookies(url))
+        if ((m.optBoolean("page") || m.optBoolean("look")) && !url.startsWith("magnet:")) {
+            if (tab.secret) { if (!m.optBoolean("look")) m.put("cookies", cookies(url)) }
             // Haul may use your sign-in for a site only after you picked something there.
             else if (Cookies.of(url).keys.any { it in setOf("sessionid", "c_user", "auth_token", "reddit_session", "LOGIN_INFO", "_pinterest_sess", "dailymotion_auth") }) Cookies.use(Cookies.siteOf(url))
         }
@@ -1000,6 +1259,10 @@ class BrowserActivity : Activity() {
     }
 
     private inner class SheetBridge {
+        private val jar = jar(tab)
+        private val secret = tab.secret
+        /** The sign-in for one address that the page itself has loaded. */
+        @JavascriptInterface fun cookies(url: String): String = if (url.startsWith("http")) cookies(url, if (secret) jar else null).toString() else "[]"
         @JavascriptInterface fun post(text: String) {
             val m = JSONObject(text)
             runOnUiThread {
@@ -1061,7 +1324,7 @@ class BrowserActivity : Activity() {
         if (shut) return
         val k = skin
         val here = tab.url.isNotEmpty()
-        val marked = here && pagesOf("bookmarks").any { it.second == tab.url }
+        val marked = here && pagesOf("marks").any { it.second == tab.url }
         lateinit var box: PopupWindow
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
         fun button(icon: Int, name: String, on: Boolean, full: Boolean = false, then: () -> Unit) = FrameLayout(this).apply {
@@ -1075,9 +1338,10 @@ class BrowserActivity : Activity() {
             setPadding(dp(8), 0, dp(8), dp(8))
             for (b in listOf(button(R.drawable.ic_forward, "Forward", tab.web.canGoForward()) { tab.web.goForward() },
                 button(if (marked) R.drawable.ic_star_full else R.drawable.ic_star, if (marked) "Remove bookmark" else "Add bookmark", here, marked) {
-                    if (marked) { forgetPage("bookmarks", tab.url); say("Bookmark removed") } else { keep("bookmarks", tab.title, tab.url, 100); say("Bookmark added") }
+                    Shelf.mark(tab.title.ifBlank { short(tab.url) }, tab.url, !marked)
+                    say(if (marked) "Bookmark removed" else "Bookmark added")
                 },
-                button(R.drawable.ic_down, "Download from this page", here) { askPage(tab) { if (!isFinishing) showFound() } },
+                button(R.drawable.ic_down, "Download from this page", here) { watching() },
                 button(R.drawable.ic_info, "About this page", here) { about() },
                 button(R.drawable.ic_reload, "Load again", here) { tab.web.reload() })) addView(b, LinearLayout.LayoutParams(0, dp(50), 1f))
         }, MATCH_PARENT, WRAP_CONTENT)
@@ -1094,13 +1358,14 @@ class BrowserActivity : Activity() {
         item(R.drawable.ic_plus, "New tab") { open(null) }
         item(R.drawable.ic_private, "New private tab") { openPrivate() }
         gap()
-        item(R.drawable.ic_history, "History") { showPages("history", "History") }
+        item(R.drawable.ic_history, "History") { openHistory() }
         item(R.drawable.ic_trash, "Delete browser data") { clear() }
         gap()
         item(R.drawable.ic_down, "Downloads") { leave() }
-        item(R.drawable.ic_bookmarks, "Bookmarks") { showPages("bookmarks", "Bookmarks") }
+        item(R.drawable.ic_bookmarks, "Bookmarks") { showPages("marks", "Bookmarks") }
         gap()
         if (here) {
+            item(R.drawable.ic_words, "Translate this page") { translate(tab) }
             item(R.drawable.ic_find, "Find in this page") {
                 seek.visibility = View.VISIBLE
                 findField.requestFocus()
@@ -1155,20 +1420,19 @@ class BrowserActivity : Activity() {
         tab.web.reload()
     }
 
-    private fun pagesOf(where: String): List<Pair<String, String>> = try {
-        JSONArray(Engine.prefs().getString(where, "[]")).let { a -> (0 until a.length()).map { a.getJSONObject(it) }.map { it.getString("title") to it.getString("url") } }
-    } catch (_: Exception) { listOf() }
+    private fun pagesOf(where: String) = (if (where == "history") Shelf.history else Shelf.marks).map { it.title to it.url }
 
-    private fun forgetPage(where: String, url: String) =
-        Engine.prefs().edit().putString(where, JSONArray(pagesOf(where).filter { it.second != url }.map { JSONObject().put("title", it.first).put("url", it.second) }).toString()).apply()
-
-    private fun remember(title: String, url: String) = keep("history", title, url, 200)
-
-    private fun keep(where: String, title: String, url: String, most: Int) {
-        val old = try { JSONArray(Engine.prefs().getString(where, "[]")) } catch (_: Exception) { JSONArray() }
-        val all = listOf(JSONObject().put("title", title.ifBlank { short(url) }.take(120)).put("url", url)) +
-            (0 until old.length()).map { old.getJSONObject(it) }.filter { it.getString("url") != url }
-        Engine.prefs().edit().putString(where, JSONArray(all.take(most)).toString()).apply()
+    /** The history can have a password of its own. It closes again as soon as you leave it. */
+    private fun openHistory() {
+        if (!Shelf.locked) return showPages("history", "History")
+        val field = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; hint = "Password of the history"; imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }
+        val box = FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(field) }
+        AlertDialog.Builder(this).setTitle("History is locked").setView(box).setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+            val given = field.text.toString()
+            field.setText("")
+            thread { val wrong = Shelf.unlock(given); runOnUiThread { if (!isFinishing) if (wrong == null) showPages("history", "History") else { say(wrong); openHistory() } } }
+        }.show()
+        field.requestFocus()
     }
 
     private fun showPages(where: String, title: String, only: String = "") {
@@ -1180,7 +1444,7 @@ class BrowserActivity : Activity() {
             for ((name, url) in some.take(200)) list.addView(line(name, url, k).apply {
                 background = touch(null, 1)
                 setOnClickListener { uncover(); load(url) }
-                addView(image(R.drawable.ic_close, k.soft, "Delete $name") { forgetPage(where, url); list.removeView(this) }, dp(46), dp(46))
+                addView(image(R.drawable.ic_close, k.soft, "Delete $name") { if (where == "history") Shelf.drop(url) else Shelf.mark(name, url, false); list.removeView(this) }, dp(46), dp(46))
             }, MATCH_PARENT, WRAP_CONTENT)
             if (some.isEmpty()) list.addView(TextView(this).apply {
                 text = if (words.isNotBlank()) "Nothing found." else if (where == "history") "Nothing here yet." else "Open a page, then tap the star in the menu."
@@ -1217,6 +1481,7 @@ class BrowserActivity : Activity() {
             }, MATCH_PARENT, dp(60))
             addView(field, LinearLayout.LayoutParams(MATCH_PARENT, dp(46)).apply { setMargins(dp(14), 0, dp(14), dp(10)) })
             addView(ScrollView(this@BrowserActivity).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            tag = where
         })
     }
 
@@ -1224,7 +1489,7 @@ class BrowserActivity : Activity() {
         AlertDialog.Builder(this).setMessage("Delete history, cookies and saved pages? You are then signed out of every site. Bookmarks stay.").setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
                 uncover()
-                Engine.prefs().edit().remove("history").apply()
+                Shelf.wipe()
                 WebStorage.getInstance().deleteAllData()
                 tabs.forEach { it.web.clearCache(true); it.web.clearHistory(); it.web.clearFormData() }
                 Cookies.forget { say("Deleted") }
@@ -1263,14 +1528,22 @@ class BrowserActivity : Activity() {
         }
     }
 
-    override fun onPause() { sleep(); if (!shut) tab.web.onPause(); super.onPause() }
-    override fun onResume() { super.onResume(); if (!shut) tab.web.onResume(); applyNetwork() }
+    override fun onPause() { sleep(); Lock.paused(); if (!shut) tab.web.onPause(); super.onPause() }
+    override fun onStop() { if (cover?.tag == "history") uncover(); super.onStop() }
+    override fun onResume() {
+        super.onResume()
+        if (Lock.back()) return leaveQuietly()
+        hide()
+        if (!shut) tab.web.onResume()
+        applyNetwork()
+    }
 
     override fun onDestroy() {
         Engine.watchers.remove(watcher)
         if (current === this) current = null
         endFull()
         endSheet()
+        endWords(false)
         tabs.forEach { holder.removeView(it.web); it.web.destroy() }
         tabs.clear()
         forgetPrivate()

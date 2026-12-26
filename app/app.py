@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive  # noqa: E402
+import files  # noqa: E402
 import gate  # noqa: E402
 import net  # noqa: E402
 import phone  # noqa: E402
@@ -926,6 +927,20 @@ class Haul:
         return self.add([{'url': 'magnet:?dn=' + urllib.parse.quote(name), 'title': name, 'kind': 'torrent',
                           'torrent': str(path)}], {})
 
+    def made(self, raw, name):
+        """Saves a file that a page has made itself, so that there is no address to load it from. Only for Haul's own browser."""
+        name = files.plain_name(name)
+        folder = Path(self.settings['folder'])
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = files.unique(str(folder / name))
+            with open(path, 'xb') as f:
+                f.write(raw)
+        except OSError:
+            raise UserError("Haul can't write to the download folder. Choose another one in Settings.") from None
+        files.mark_downloaded(path)
+        return {'name': os.path.basename(path), 'path': path}
+
     # running
     def start(self, j):
         folder = Path(j['folder'])
@@ -1423,7 +1438,7 @@ class Haul:
         known = [j for j in now if j['total']]
         if self.locked:
             now, ended = [{**j, 'title': 'Download'} for j in now], []
-        return {'locked': self.locked, 'running': [j['title'] for j in now], 'waiting': rest, 'speed': sum(j['speed'] or 0 for j in now),
+        return {'locked': self.locked, 'lock_after': self.settings['lock_after'] if self.vault.has_password() else -1, 'forget': bool(self.settings['forget']), 'running': [j['title'] for j in now], 'waiting': rest, 'speed': sum(j['speed'] or 0 for j in now),
                 'done': sum(j['done'] or 0 for j in known), 'total': sum(j['total'] for j in known), 'ended': ended,
                 'blocked': not self.allowed(), 'busy': self.engine['busy'], 'notify': self.settings['notify']}
 
@@ -1576,7 +1591,7 @@ class Handler(BaseHTTPRequestHandler):
                 # The extension of Haul 1.2 looks for its key here. It then replaces itself with the new one.
                 return self.reply(200, f"TOKEN = '{LIMITED}'".encode(), 'text/plain')
             nonce = secrets.token_urlsafe(16)
-            page = (HERE / 'ui.html').read_text(encoding='utf-8').replace('__NONCE__', nonce).replace('/*SHARED*/', shared('sites.js') + shared('choose.js'))
+            page = (HERE / 'ui.html').read_text(encoding='utf-8').replace('__NONCE__', nonce).replace('/*SHARED*/', shared('sites.js') + shared('choose.js') + shared('watch.js'))
             # Only Haul's own browser window may show this page inside another one.
             sheet = 'sheet' in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
             rules = CSP.format(n=nonce).replace("frame-ancestors 'none'", "frame-ancestors 'self'" if sheet else "frame-ancestors 'none'")
@@ -1645,6 +1660,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(423, {'error': 'Haul is locked. Open Haul and type your password.'})
             if path == '/api/torrent-file':
                 return self.reply(200, h.add_torrent_file(raw, urllib.parse.unquote(self.headers.get('X-Name') or 'Torrent')))
+            if path == '/api/made':
+                return self.reply(200, h.made(raw, urllib.parse.unquote(self.headers.get('X-Name') or 'File')))
             b = json.loads(raw or b'{}')
             if path == '/api/probe':
                 out = h.probe(b['url'], b.get('playlist'), b)

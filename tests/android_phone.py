@@ -79,6 +79,12 @@ class Web(BaseHTTPRequestHandler):
         seen.append((path, dict(self.headers)))
         pages = {'page': '<title>Test page</title><h1>A page with a video</h1><audio src="/song.m4a" controls preload="auto"></audio><br><a href="/file" style="font-size:40px">GET THE FILE</a>'
                          '<script>document.cookie="member=yes";fetch("/live.m3u8");var i=new Image;i.src="http://ads.doubleclick.net:8099/ad.png";document.title="Calls: "+typeof RTCPeerConnection</script>'}
+        pages['film'] = ('<title>(3) My film</title><body style="margin:0"><video id=v src="/clip.mp4?film" muted autoplay loop playsinline style="width:100%"></video>'
+                         '<video src="/clip.mp4?small" muted style="width:90px"></video><p>text</p>')
+        pages['made'] = '<title>Made</title><a id=m download="note.txt" style="font-size:40px">SAVE THE NOTE</a><script>m.href = URL.createObjectURL(new Blob(["made by the page"], {type: "text/plain"}))</script>'
+        pages['deutsch'] = ('<html lang=de translate=no><meta charset=utf-8><meta name=google content=notranslate><title>Das Wetter</title><body class=notranslate style="font-size:32px">'
+                            '<p>Das Wetter ist heute <b>sehr gut</b>, und die Kinder spielen im Garten.</p><p>Ich trinke jeden Morgen eine Tasse Kaffee und lese die Zeitung.</p>'
+                            '<canvas id=pic width=900 height=160></canvas><div id=more></div><script>const c = pic.getContext("2d"); c.fillStyle = "#fff"; c.fillRect(0, 0, 900, 160); c.fillStyle = "#111"; c.font = "72px sans-serif"; c.fillText("Das Haus ist sehr alt", 30, 105)</script>')
         if path == 'p/HaulTest1x9':  # looks like an Instagram post
             film = [{'type': 101, 'width': w, 'height': h, 'url': f'{B}/clip.mp4?{h}'} for w, h in ((720, 1280), (360, 640))]
             post = {'pk': '1', 'caption': {'text': 'A day at sea'}, 'user': {'username': 'someone'}, 'video_versions': film, 'has_audio': True, 'video_duration': 6.0}
@@ -349,11 +355,8 @@ try:
         seen.clear()
         window('location.reload()', '/page')
         time.sleep(5)
-        check(f'the button is there after loading again ({n + 1})', any((x.get('text') or '') == 'Download (2)' for x in screen()), [x.get('text') for x in screen()])
-    check('finds the sound and the stream', tap(r'Download \(2\)'))
-    time.sleep(2)
-    shot('7-found')
-    check('lists the stream', tap(r'live\.m3u8'))
+        check(f'the button is there after loading again ({n + 1})', any((x.get('text') or '') == 'Download' for x in screen()), [x.get('text') for x in screen()])
+    check('takes the stream at once', tap(r'^Download[|]'))
     time.sleep(4)
     shot('8-chosen')
     for _ in range(20):
@@ -385,6 +388,65 @@ try:
     j = wait(api('state')['jobs'][0]['id'])
     check('is caught and downloaded', j['status'] == 'done' and 'report' in j['title'] and same(j, 'big.bin'), j)
 
+    def visit(path):
+        # A long press on the address would open a menu, so go through the start page.
+        ok = tap('[|]Home$')
+        time.sleep(2)
+        ok = ok and tap('Search or enter an address')
+        sh(f"input text '{B}/{path}'")
+        sh('input keyevent ENTER')
+        time.sleep(7)
+        return ok
+
+    print('-- the one video you watch')
+    check('a page with two videos', visit('film'))
+    check('the button', tap('^Download[|]'))
+    words = ''
+    for _ in range(30):
+        words = str(window("document.getElementById('panel').innerText", 'sheet'))
+        if '0:0' in words and 'Looking' not in words:
+            break
+        time.sleep(1)
+    time.sleep(2)
+    shot('8g-film')
+    check('its name and length', 'My film' in words and '0:06' in words, words)
+    check('and its picture', (window("document.querySelector('.found img')?.naturalWidth || 0", 'sheet') or 0) > 100)
+    window("document.querySelector('#panel .foot .main').click()", 'sheet')
+    time.sleep(2)
+    j = wait(api('state')['jobs'][0]['id'])
+    check('exactly that one is saved', j['status'] == 'done' and '?film' in j['url'] and same(j, 'clip.mp4'), j)
+    check('a file that the page makes itself', visit('made') and tap('SAVE THE NOTE') and tap('^Save[|]'))
+    time.sleep(4)
+    check('is saved too', sh("cat '/sdcard/Download/Haul/note.txt'") == 'made by the page', sh('ls -la /sdcard/Download/Haul'))
+
+    print('-- translating')
+    check('a page in another language', visit('deutsch'))
+    shot('8h-offer')
+    check('offers the translation', tap('^Translate[|]'))
+    text = ''
+    for _ in range(100):
+        time.sleep(3)
+        text = str(window('document.body.innerText', '/deutsch'))
+        if 'weather' in text.lower() and 'coffee' in text.lower():
+            break
+    shot('8i-translated')
+    check('translates it on the phone, though the page forbids it', 'weather' in text.lower() and 'coffee' in text.lower(), (text, [x.get('text') for x in screen()]))
+    window("document.querySelector('#more').innerHTML = '<p>Die Katze sitzt auf dem Tisch.</p>'", '/deutsch')
+    time.sleep(8)
+    text = str(window("document.querySelector('#more').innerText", '/deutsch'))
+    check('and what comes later', 'cat' in text.lower(), text)
+    check('and the text in pictures', tap('^Options[|]') and tap('^Translate the text in pictures'))
+    for _ in range(50):
+        time.sleep(3)
+        text = str(window('document.documentElement.lastElementChild.innerText', '/deutsch'))
+        if 'house' in text.lower():
+            break
+    shot('8j-picture')
+    check('really', 'house' in text.lower(), (text, [x.get('text') for x in screen()]))
+    check('and gives the original back', tap('Close the translation'))
+    time.sleep(2)
+    check('the original is back', 'Wetter' in str(window('document.body.innerText', '/deutsch')))
+
     def private(path):
         ok = tap('[|]More$') and tap('^New private tab')
         time.sleep(2)
@@ -399,6 +461,8 @@ try:
     head = next((h for p, h in seen if p == 'page'), {})
     check('the site does not know you there', head and 'member' not in head.get('Cookie', ''), head)
     kept = sh(f'run-as {PKG} cat shared_prefs/{sh(f"run-as {PKG} ls shared_prefs").split()[0]}')
+    lists = sh(f'run-as {PKG} cat shared_prefs/haul.xml') + sh(f'run-as {PKG} sh -c "cat no_backup/haul/*.enc | strings"', ok=False)
+    check('no address of a page lies open on the phone', '/page' not in lists and '/film' not in lists and '10.0.2.2' not in lists, lists[-1500:])
     shot('8b-private')
     check('find in the page', tap('[|]More$') and tap('^Find in this page') and tap('Close the search'))
     check('the cards of the private tabs', tap('[|]Tabs$'))
@@ -488,7 +552,7 @@ try:
     window("document.getElementById('b-browse').click()")
     time.sleep(8)
     check('the browser works through the VPN', window('location.pathname', '/page') == '/page' and {'page', 'live.m3u8', 'song.m4a'} <= {p for p, h in seen}, seen)
-    check('and finds videos there', any((x.get('text') or '') == 'Download (2)' for x in screen()), [x.get('text') for x in screen()])
+    check('and finds videos there', any((x.get('text') or '') == 'Download' for x in screen()), [x.get('text') for x in screen()])
     shot('9c-through')
     sh(f'am broadcast -n {PKG}/io.github.zubaerahmed13.haul.TestSwitch --es vpn honest')
     time.sleep(3)
@@ -510,6 +574,32 @@ try:
     check('goes on when you allow it', j['status'] == 'done', j)
     files = sh(f'run-as {PKG} ls -la no_backup/haul')
     check('nobody else can read its data', not sh(f'ls /data/data/{PKG}/no_backup', ok=False).strip() and 'port.json' in files, files)
+
+    print('-- locks')
+    api('password', {'what': 'history', 'new': 'nur ich'})
+    api('password', {'what': 'app', 'new': 'geheim'})
+    api('settings', {'lock_after': 1})
+    window("document.getElementById('b-browse').click()")
+    time.sleep(6)
+    check('the history asks for its password', tap('[|]More$') and tap('^History[|]') and tap('^Password of the history[|]'))
+    sh("input text 'falsch'")
+    check('a wrong one', tap('^Open[|]') and tap('^Password of the history[|]'))
+    sh("input text 'nur%sich'")
+    tap('^Open[|]')
+    time.sleep(2)
+    check('the right one opens it', any('My film' in (x.get('text') or '') for x in screen()), [x.get('text') for x in screen()])
+    shot('9d-history')
+    sh('input keyevent HOME')
+    time.sleep(66)
+    sh(f'am start -n {WINDOW}')
+    time.sleep(4)
+    shot('9e-locked')
+    check('Haul locks itself in the background', api('state').get('locked') is True and window("document.getElementById('lock').hidden") is False, api('state'))
+    check('and shows nothing', 'clip' not in str(window('document.body.innerText')), window('document.body.innerText'))
+    window("document.querySelector('#lock input').value = 'geheim'; document.querySelector('#lock form').requestSubmit()")
+    time.sleep(3)
+    check('the password opens it', api('state').get('locked') is False)
+    check('and can be taken away', api('password', {'what': 'app', 'old': 'geheim', 'new': ''}) == {} == api('password', {'what': 'history', 'old': 'nur ich', 'new': ''}))
 
     print('-- after a crash')
     i = add(B + '/huge.bin?slow2')
