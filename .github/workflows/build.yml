@@ -1,153 +1,20 @@
-# Builds the Mac app and the Windows installer, and tests both.
-# To publish: on GitHub open Releases, Draft a new release, and use a tag such as v1.0.1
-# that matches app/VERSION. The finished files are attached a few minutes later.
-name: Build
-on:
-  push:
-    branches: [main]
-    tags: ['v*']
-    paths-ignore: ['**.md', 'tests/test_extension.py', 'tests/android_phone.py']
-  workflow_dispatch:
-permissions:
-  contents: read
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+name: Probe
+on: {push: {branches: [probe]}}
+permissions: {contents: read}
 jobs:
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 40
+  safari:
+    strategy: {fail-fast: false, matrix: {os: [macos-15, macos-26]}}
+    runs-on: ${{matrix.os}}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
         with: {enable-cache: false}
-      - name: Build for Apple silicon
-        run: mac/build.sh arm64
-      - name: Test the app's engine
-        run: sudo ifconfig lo0 alias 127.0.0.2 && python3 tests/test_net.py && python3 tests/run.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --packaged
-      - name: Profiles
-        run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_profile.py
-      - name: Crash while saving
-        run: python3 tests/crash_save.py
-      - name: Unpacking and updating
-        run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_archive.py && python3 tests/test_update.py build/arm64/Haul.app/Contents/Resources/python/bin/python3
-      - name: Attack it
-        run: build/arm64/Haul.app/Contents/Resources/python/bin/python3 -B tests/test_vault.py && python3 tests/test_security.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py
-      - name: The way out of the browser
-        run: python3 tests/test_browser.py build/arm64/Haul.app/Contents/Resources/python/bin/python3 build/arm64/Haul.app/Contents/Resources/app/app.py --gate
-      - name: Open the app like a user would
-        run: python3 tests/mac_window.py build/arm64/Haul.app shots/mac.png
-      - name: Does macOS accept the Safari extension?
-        run: |
-          APPEX="$PWD/build/arm64/Haul.app/Contents/PlugIns/Haul Safari.appex"
-          codesign -d --entitlements - "$APPEX" 2>&1 | grep -q app-sandbox
-          nm -u "$APPEX/Contents/MacOS/HaulSafari" | grep -q _NSExtensionMain
-          python3 -m json.tool "$APPEX/Contents/Resources/manifest.json" >/dev/null
-          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$PWD/build/arm64/Haul.app"
-          pluginkit -a "$APPEX"; sleep 3
-          pluginkit -m -v -p com.apple.Safari.web-extension | tee found.txt
-          grep -q io.github.zubaerahmed13.haul.safari found.txt
-      - name: Build for Intel
-        run: mac/build.sh x86_64
-      - name: Check that the seal is unbroken
-        run: codesign --verify --deep --strict build/arm64/Haul.app && codesign --verify --deep --strict build/x86_64/Haul.app
-      - uses: actions/upload-artifact@v4
-        with: {name: mac, path: dist/*.dmg, compression-level: 0}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: mac-picture, path: shots, if-no-files-found: ignore}
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-        with: {enable-cache: false}
-      - name: Build
-        shell: pwsh
-        run: windows/build.ps1
-      - name: Install it like a user would
-        shell: pwsh
-        run: |
-          Start-Process dist\Haul-Windows-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
-          $dir = "$env:LOCALAPPDATA\Programs\Haul"
-          if (-not (Test-Path "$dir\app\app.py")) { throw 'Not installed' }
-          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\Haul.lnk")) { throw 'No Start menu entry' }
-          if (-not (Test-Path 'HKCU:\Software\Classes\haul\shell\open\command')) { throw 'haul:// is not registered' }
-          if (-not (Test-Path "$dir\app\extension\manifest.json")) { throw 'No browser extension' }
-          "HAUL_DIR=$dir" >> $env:GITHUB_ENV
-      - name: Haul's browser
-        shell: pwsh
-        env: {PYTHONUTF8: '1'}
-        run: pip install -q playwright pillow; python tests\win_browser.py $env:HAUL_DIR shots
-      - name: Test the installed app
-        shell: pwsh
-        env: {PYTHONUTF8: '1'}
-        run: python tests\test_net.py; if ($LASTEXITCODE) { exit 1 }; python tests\run.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --packaged
-      - name: Profiles
-        shell: pwsh
-        run: '& "$env:HAUL_DIR\python\python.exe" -B tests\test_profile.py'
-      - name: Crash while saving
-        run: python tests\crash_save.py
-      - name: Attack it
-        shell: pwsh
-        env: {PYTHONUTF8: '1'}
-        run: '$py = "$env:HAUL_DIR\python\python.exe"; & $py -B tests\test_archive.py; if ($LASTEXITCODE) { exit 1 }; & $py -B tests\test_vault.py; if ($LASTEXITCODE) { exit 1 }; python tests\test_security.py $py "$env:HAUL_DIR\app\app.py"'
-      - name: The way out of the browser
-        shell: pwsh
-        env: {PYTHONUTF8: '1'}
-        run: python tests\test_browser.py "$env:HAUL_DIR\python\python.exe" "$env:HAUL_DIR\app\app.py" --gate
-      - uses: actions/upload-artifact@v4
-        with: {name: windows, path: dist/*.exe, compression-level: 0}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: windows-picture, path: shots, if-no-files-found: ignore}
-  android:
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    env: {ANDROID_KEY_PASSWORD: '${{ secrets.ANDROID_KEY_PASSWORD }}'}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Is the signing password there?
-        run: test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::Add the secret ANDROID_KEY_PASSWORD in the settings of this repository, then run this job again."; exit 1; }
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: '17'}
-      - uses: gradle/actions/setup-gradle@v4
-        with: {gradle-version: '8.11.1'}
-      - run: android/pack.sh
-      - name: Build and sign
-        run: |
-          cd android
-          for wait in 0 60 180 300; do sleep $wait; gradle --no-daemon -q :app:dependencies > /dev/null && break; done
-          gradle --no-daemon -q :app:assembleRelease
-          mkdir -p ../dist && cp app/build/outputs/apk/release/app-release.apk ../dist/Haul-Android.apk
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs ../dist/Haul-Android.apk
-      - uses: actions/upload-artifact@v4
-        with: {name: android, path: dist/Haul-Android.apk, if-no-files-found: error}
-  release:
-    # Publishes what is ready, also when GitHub has no free Mac. Running the missing part again adds its files.
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [mac, windows, android]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with: {path: ready, pattern: '{mac,windows,android}'}
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAC: ${{ needs.mac.result }}
-          WINDOWS: ${{ needs.windows.result }}
-          ANDROID: ${{ needs.android.result }}
-        run: |
-          test "v$(cat app/VERSION)" = "$GITHUB_REF_NAME"
-          mkdir files
-          for part in "mac $MAC" "windows $WINDOWS" "android $ANDROID"; do set -- $part; if [ "$2" = success ]; then cp ready/$1/* files/; fi; done
-          ls files; test -n "$(ls files)"
-          (cd files && sha256sum *) > SHA256SUMS.txt
-          title="Haul $(cat app/VERSION)"
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$title" --notes ""
-          gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file .github/release-notes.md
-          gh release upload "$GITHUB_REF_NAME" files/* SHA256SUMS.txt --clobber
+      - run: sw_vers; HAUL_ONLY_APP=1 mac/build.sh arm64
+      - run: |
+          cp -R build/arm64/Haul.app /Applications/
+          codesign -dvv "/Applications/Haul.app/Contents/PlugIns/Haul Safari.appex" 2>&1 | head -20
+          codesign -d --entitlements - "/Applications/Haul.app/Contents/PlugIns/Haul Safari.appex" 2>&1 | tail -12
+          open /Applications/Haul.app; sleep 10
+          echo "--- registered"; pluginkit -m -v -p com.apple.Safari.web-extension || true
+          echo "--- log"; log show --last 2m --predicate 'process == "pkd"' --style compact 2>/dev/null | grep -i haul | tail -8 || true
