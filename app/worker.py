@@ -949,8 +949,17 @@ def study(spec):
 def fetch(spec):
     """Loads one part of the translator, over the same connection as downloads."""
     yt_dlp = load_ytdlp()
+    from yt_dlp.networking import Request
+    from yt_dlp.networking.exceptions import HTTPError
     with yt_dlp.YoutubeDL({**base_opts({**spec, 'cookies': '', 'data': ''}), 'cookiefile': None}) as ydl:
-        resp, done = ydl.urlopen(spec['url']), 0
+        # Mozilla stores its languages already compressed, and refuses programs that do not say they know that kind.
+        for n, kinds in enumerate(KINDS := ('zstd, identity', '*', 'gzip, deflate, br, zstd')):
+            try:
+                resp, done = ydl.urlopen(Request(spec['url'], headers={'Accept': '*/*', 'Accept-Encoding': kinds})), 0
+                break
+            except HTTPError as e:
+                if e.status != 406 or n == len(KINDS) - 1:
+                    raise
         with open(spec['to'], 'wb') as f:
             while chunk := resp.read(262144):
                 done += len(chunk)

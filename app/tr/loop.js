@@ -17,6 +17,8 @@ globalThis.HaulTranslate = (() => {
   /** Frees the memory that the languages need. */
   const rest = () => { worker?.terminate(); worker = null; waiting.clear() }
   const languages = () => engine({ do: 'languages' })
+  /** The reading help does not always say that it failed. */
+  const within = (p, s) => Promise.race([p, wait(s * 1000).then(() => { throw new Error('Reading the text took too long.') })])
   const wait = ms => new Promise(f => setTimeout(f, ms))
 
   /** run(code): runs code in the page and in its frames, and gives back a list of answers. shot(): a picture of what you see. */
@@ -88,14 +90,14 @@ globalThis.HaulTranslate = (() => {
           data.push({ code: l, data: new Uint8Array(await r.arrayBuffer()) }); break
         }
         if (!globalThis.Tesseract) await new Promise((yes, no) => { const s = document.createElement('script'); s.nonce = document.querySelector('script[nonce]')?.nonce || ''; s.src = '/tr/tesseract.js'; s.onload = yes; s.onerror = () => no(new Error('The reading help is missing.')); document.head.append(s) })
-        reader = await Tesseract.createWorker(data, 1, { workerPath: '/tr/tesseract-worker.js', corePath: '/tr/tesseract-core.js', workerBlobURL: false, cacheMethod: 'none', gzip: true })
+        reader = await within(Tesseract.createWorker(data, 1, { errorHandler: e => console.warn('reading', String(e).slice(0, 200)), workerPath: '/tr/tesseract-worker.js', corePath: '/tr/tesseract-core.js', workerBlobURL: false, cacheMethod: 'none', gzip: true }), 60)
         await reader.setParameters({ tessedit_pageseg_mode: '11', user_defined_dpi: String(Math.round(96 * k)) })
         let found = 0, n = 0
         for (const s of spots.list) {
           say(`Reading picture ${++n} of ${spots.list.length}`)
           const up = Math.max(1, Math.min(2.5, 1100 / (s.w * k))), c = new OffscreenCanvas(Math.round(s.w * k * up), Math.round(s.h * k * up)), x = c.getContext('2d', { willReadFrequently: true })
           x.drawImage(bitmap, s.x * k, s.y * k, s.w * k, s.h * k, 0, 0, c.width, c.height)
-          const { data: d } = await reader.recognize(await c.convertToBlob({ type: 'image/png' }), {}, { blocks: true, text: false })
+          const { data: d } = await within(reader.recognize(await c.convertToBlob({ type: 'image/png' }), {}, { blocks: true, text: false }), 90)
           const blocks = (d.blocks || []).flatMap(b => b.paragraphs || []).map(p => ({ text: (p.lines || []).filter(l => l.confidence > 45).map(l => l.text.trim()).join(' ').trim(), b: p.bbox, sure: p.confidence })).filter(p => p.sure > 48 && (p.text.match(/\p{L}/gu) || []).length > 2)
           if (!blocks.length) continue
           const { out } = await engine({ do: 'translate', from: this.from, to: this.to, items: blocks.map((b, i) => ({ id: String(i), parts: [b.text] })) })

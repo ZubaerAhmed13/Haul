@@ -1,4 +1,5 @@
 fxtranslate.js, fxtranslate.wasm   fxtranslate 0.5.1, Mozilla Public License 2.0, https://github.com/gregtatum/translations
 tesseract*.js                      tesseract.js 7.0.0 and tesseract.js-core 6.1.2, Apache License 2.0, https://github.com/naptha/tesseract.js
+                                   (changed by Haul: the names of languages that are handed over as data)
 guess.js                           franc-min 6.2.0, MIT License, https://github.com/wooorm/franc
 The languages themselves come from Mozilla (Firefox Translations) and the Tesseract project, and are loaded when you first need them.
