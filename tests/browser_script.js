@@ -29,7 +29,7 @@ try {
   close(p); go(cur, 'http://no-such-site.invalid/'); note('fail', !!await until(() => cur.failed))
   go(cur, '%SITE%/calls'); note('calls', await until(() => /^Calls/.test(cur.title) && cur.title))
   await api('settings', { vpn_only: true }); note('stopped', !!await until(() => S.allowed === false)); await wait(500); note('t1', Date.now())
-  const seen = await (async () => { native({ do: 'reload', tab: cur.id }); await wait(2500); return document.getElementById('page').innerText })(); note('blocked', seen)
+  const seen = await (async () => { native({ do: 'reload', tab: cur.id }); for (const [id, priv] of [['cut1', true], ['cut2', false]]) { native({ do: 'open', tab: id, priv }); native({ do: 'go', tab: id, url: '%SITE%/who' }) } await wait(3500); for (const id of ['cut1', 'cut2']) native({ do: 'close', tab: id }); return document.getElementById('page').innerText })(); note('blocked', seen)
   note('t2', Date.now()); await api('settings', { vpn_only: false }); note('back', !!await until(() => S.allowed && /^Calls/.test(cur.title)))
   sideHide(); go(cur, '%SITE%/'); await until(() => cur.found.length >= 2); await wait(2000); note('counted', cur.found.map(f => [f.kind, f.key, f.size, f.sound])); grab(cur.found.find(f => f.kind === 'm3u8')); await wait(5000)
 } catch (e) { note('error', String(e && e.stack || e)) }

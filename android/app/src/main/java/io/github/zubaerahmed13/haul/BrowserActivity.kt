@@ -344,13 +344,16 @@ class BrowserActivity : Activity() {
         count.background = shape(Color.TRANSPARENT, 6).apply { setStroke(dp(2), k.ink) }
         for (group in listOf(bar, seek, pill)) for (i in 0 until group.childCount) (group.getChildAt(i) as? ImageButton)?.imageTintList = ColorStateList.valueOf(k.ink)
         progress.invalidate()
-        @Suppress("DEPRECATION")
-        window.run {
-            statusBarColor = k.top
-            navigationBarColor = if (Engine.prefs().getBoolean("bar_low", false)) k.top else if (k.dark) k.top else getColor(R.color.ground)
-            val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or if (android.os.Build.VERSION.SDK_INT >= 27) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
-            decorView.systemUiVisibility = decorView.systemUiVisibility and light.inv() or if (k.dark) 0 else light
-        }
+        edges(k, if (k.dark || Engine.prefs().getBoolean("bar_low", false)) k.top else getColor(R.color.ground))
+    }
+
+    /** The clock above and the line below, in colours that you can read there. */
+    @Suppress("DEPRECATION")
+    private fun edges(k: Skin, low: Int) = window.run {
+        statusBarColor = k.top
+        navigationBarColor = low
+        val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or if (android.os.Build.VERSION.SDK_INT >= 27) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
+        decorView.systemUiVisibility = decorView.systemUiVisibility and light.inv() or if (k.dark) 0 else light
     }
 
     override fun onConfigurationChanged(c: Configuration) {
@@ -540,7 +543,7 @@ class BrowserActivity : Activity() {
             FrameLayout(this).apply {
                 contentDescription = name
                 isSelected = on
-                background = touch(shape(if (on) k.card else Color.TRANSPARENT, if (on) 14 else 22))
+                background = touch(shape(if (on) (if (k.dark) 0xFF5A5380.toInt() else 0xFFC5D9F2.toInt()) else Color.TRANSPARENT, 21))
                 addView(icon, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
                 setOnClickListener { then() }
             }
@@ -592,8 +595,7 @@ class BrowserActivity : Activity() {
             addView(ScrollView(this@BrowserActivity).apply { isVerticalScrollBarEnabled = false; addView(grid) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
         coverWith(page)
-        @Suppress("DEPRECATION")
-        window.statusBarColor = k.top
+        edges(k, k.top)
     }
 
     private fun card(t: Tab, k: Skin, wide: Int): View = LinearLayout(this).apply {
@@ -646,7 +648,7 @@ class BrowserActivity : Activity() {
         t.title = if (t.secret) "Private tab" else "New tab"
         val tiles = sites.joinToString("") { (n, u) -> "<a class=t href=\"${safe(u)}\"><i style=\"background:${css(hues[(short(u).hashCode() and 0x7fffffff) % hues.size])}\">${safe((n.firstOrNull { it.isLetterOrDigit() } ?: '•').uppercase())}</i><span>${safe(n)}</span></a>" }
         val last = if (t.secret) "" else pagesOf("history").filter { p -> sites.none { it.second == p.second } }.take(4).joinToString("") { (n, u) -> "<a class=r href=\"${safe(u)}\"><b>${safe(n)}</b><small>${safe(short(u))}</small></a>" }
-        val words = if (t.secret) "<h2>You are in a private tab</h2><p>Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it.</p>" else ""
+        val words = if (t.secret) "<h2>You are in a private tab</h2><p>Haul does not remember what you open here, and the sites forget you when you close the last private tab. They can still see your internet address, unless a VPN hides it.</p><br>" else ""
         t.web.setBackgroundColor(k.top)
         t.web.loadDataWithBaseURL(null, """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>${t.title}</title>
             <style>*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;padding:9vh 18px 110px;background:${css(k.top)};color:${css(k.ink)};font:16px/1.45 sans-serif}a{color:inherit;text-decoration:none}

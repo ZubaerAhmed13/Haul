@@ -85,6 +85,6 @@ def judge(text):
     check('browser: no video calls', got.get('calls') == 'Calls: undefinedundefined')
     check('browser: without the VPN nothing is shown', got.get('stopped') and 'VPN is off' in str(got.get('blocked')))
     check('browser: comes back with it', got.get('back'))
-    around = [t for t, path in seen if path == '/calls' and got.get('t1', 0) < t * 1000 < got.get('t2', 0)]
+    around = [t for t, path in seen if path in ('/calls', '/who') and got.get('t1', 0) < t * 1000 < got.get('t2', 0)]
     check('browser: while it is cut off, nothing reaches the website', got.get('t2') and not around)
     return bad

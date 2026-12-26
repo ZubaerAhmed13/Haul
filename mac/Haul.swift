@@ -3,6 +3,7 @@
 import Cocoa
 import Network
 import SafariServices
+import CryptoKit
 import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -397,6 +398,60 @@ func guardLine(_ store: WKWebsiteDataStore, _ gate: Int, _ key: String) -> Bool 
     return true
 }
 
+/// Makes sure that the websites of a store really leave through the gate. WebKit can ignore the setting without a word, so
+/// Haul asks for a page that only the gate can give. No website opens before it has arrived.
+final class Voucher: NSObject, WKNavigationDelegate {
+    private let web: WKWebView, key: String
+    private var word = "", waiting: [(Bool) -> Void] = [], good = Date.distantPast
+
+    init(_ store: WKWebsiteDataStore, _ key: String) {
+        self.key = key
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = store
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 50, height: 50), configuration: config)
+        super.init()
+        web.navigationDelegate = self
+    }
+
+    func ask(_ then: @escaping (Bool) -> Void) {
+        if Date().timeIntervalSince(good) < 3 { return then(true) }
+        waiting.append(then)
+        if waiting.count > 1 { return }
+        let mine = UUID().uuidString
+        word = mine
+        web.load(URLRequest(url: URL(string: "http://check.haul.invalid/\(mine)")!, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 8))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in if self?.word == mine { self?.end(false) } }
+    }
+
+    private func end(_ ok: Bool) {
+        if ok { good = Date() }
+        word = ""
+        let all = waiting
+        waiting = []
+        all.forEach { $0(ok) }
+    }
+
+    func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+        let word = self.word
+        guard !word.isEmpty else { return }
+        let right = HMAC<SHA256>.authenticationCode(for: Data(word.utf8), using: SymmetricKey(data: Data(key.utf8))).map { String(format: "%02x", $0) }.joined()
+        web.evaluateJavaScript("document.title") { [weak self] title, _ in if self?.word == word { self?.end(title as? String == right) } }
+    }
+    func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if !word.isEmpty { end(false) } }
+    func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if !word.isEmpty { end(false) } }
+}
+
+/// Parts of WebKit that talk to the internet without asking the store's settings.
+func closeSideDoors(_ config: WKWebViewConfiguration) {
+    let list = NSSelectorFromString("_features"), set = NSSelectorFromString("_setEnabled:forFeature:")
+    guard (WKPreferences.self as AnyObject).responds(to: list), config.preferences.responds(to: set),
+          let features = (WKPreferences.self as AnyObject).perform(list)?.takeUnretainedValue() as? [NSObject] else { return }
+    let off: Set<String> = ["WebTransportEnabled", "DNSPrefetchingEnabled", "LinkDNSPrefetchEnabled", "WebAuthenticationEnabled", "WebAuthenticationASEnabled", "PeerConnectionEnabled"]
+    typealias Switch = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+    let turn = unsafeBitCast(config.preferences.method(for: set), to: Switch.self)
+    for f in features where f.responds(to: NSSelectorFromString("key")) && off.contains(f.value(forKey: "key") as? String ?? "") { turn(config.preferences, set, false, f) }
+}
+
 /// A web page whose right-click menu can hand things to Haul.
 final class PageView: WKWebView {
     var extras: () -> [NSMenuItem] = { [] }
@@ -429,7 +484,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         init(_ id: String, _ web: PageView, _ secret: Bool) { (self.id, self.web, self.secret) = (id, web, secret) }
     }
     // Video calls in a page could tell your real address in spite of a VPN. A browser for downloading does not need them.
-    private static let noCalls = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
+    private static let noCalls = "for (const k of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport']) try { Object.defineProperty(window, k, { value: undefined }) } catch {}"
     private static let spot = """
         addEventListener('contextmenu', e => { const p = e.composedPath(), a = p.find(n => n.tagName === 'A' && n.href), i = p.find(n => n.tagName === 'IMG');
         webkit.messageHandlers.spot.postMessage({ link: a ? String(a.href) : '', picture: i ? String(i.currentSrc || i.src) : '' }) }, true)
@@ -443,7 +498,8 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
     private var tabs: [Tab] = []
     private var shown: Tab?
     private var secretStore: WKWebsiteDataStore?
-    private var rules: WKContentRuleList?
+    private var vouchers: [ObjectIdentifier: Voucher] = [:]
+    private var rules: WKContentRuleList?, nothing: WKContentRuleList?, open = true  // "nothing" blocks every page while the VPN is off
     private var ads = true, top: CGFloat = 88, right: CGFloat = 0, left: CGFloat = 0, popups = 0
     private var pressedAt: NSEvent?, presses: Any?
     private var keys: Any?
@@ -488,7 +544,23 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
                 self?.applyAds()
             }
         }
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "haul-nothing", encodedContentRuleList: #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#) { [weak self] done, _ in
+            self?.nothing = done
+            self?.applyAds()
+        }
         shell.load(URLRequest(url: URL(string: "\(address)/browser#key=\(key)")!))
+    }
+
+    /// Goes on only if this tab's traffic is known to arrive at the gate.
+    private func sure(_ t: Tab, _ then: @escaping (Tab) -> Void) {
+        guard #available(macOS 14.0, *), gate > 0 else { return then(t) }  // older systems have no gate for windows
+        let store = t.web.configuration.websiteDataStore, id = ObjectIdentifier(store)
+        if vouchers[id] == nil { vouchers[id] = Voucher(store, gateKey) }
+        vouchers[id]!.ask { [weak self, weak t] ok in
+            guard let self = self, let t = t, self.tabs.contains(where: { $0 === t }) else { return }
+            if ok { return then(t) }
+            self.tell(["ev": "fail", "tab": t.id, "text": "Haul could not make sure that this tab uses the protected way out, so nothing was opened. Quit Haul completely and open it again."])
+        }
     }
 
     func show() {
@@ -562,11 +634,11 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         case "go":
             guard let t = t else { return }
             guard let url = URL(string: m["url"] as? String ?? ""), isWeb(url) else { return tell(["ev": "fail", "tab": t.id, "text": "This is not a valid address."]) }
-            t.web.load(URLRequest(url: url))
+            sure(t) { $0.web.load(URLRequest(url: url)) }
             window.makeFirstResponder(t.web)
-        case "back": t?.web.goBack()
-        case "forward": t?.web.goForward()
-        case "reload": t?.web.reload()
+        case "back": if let t = t { sure(t) { $0.web.goBack() } }
+        case "forward": if let t = t { sure(t) { $0.web.goForward() } }
+        case "reload": if let t = t { sure(t) { $0.web.reload() } }
         case "stop": t?.web.stopLoading()
         case "close": if let t = t { drop(t) }
         case "zoom": t?.web.pageZoom = m["by"] as? Double ?? 1
@@ -614,6 +686,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
                 }
             default: break
             }
+        case "net": open = m["ok"] as? Bool ?? false; applyAds()
         case "ads": ads = m["on"] as? Bool ?? true; applyAds()
         case "clear": WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
         case "copy": NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
@@ -626,6 +699,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         for t in tabs {
             let c = t.web.configuration.userContentController
             c.removeAllContentRuleLists()
+            if !open, let nothing = nothing { c.add(nothing) }
             if ads, let rules = rules { c.add(rules) }
         }
     }
@@ -662,6 +736,8 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         c.add(self, name: "found")
         c.add(self, contentWorld: .defaultClient, name: "spot")
         if ads, let rules = rules { c.add(rules) }
+        if !open, let nothing = nothing { c.add(nothing) }
+        closeSideDoors(config)
         adopt(PageView(frame: .zero, configuration: config), id, secret)
     }
 
@@ -706,7 +782,7 @@ final class BrowserWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigatio
         t.web.removeFromSuperview()
         tabs.removeAll { $0 === t }
         if shown === t { shown = nil }
-        if !tabs.contains(where: { $0.secret }) { secretStore = nil }  // now the sites have forgotten you
+        if !tabs.contains(where: { $0.secret }) { if let s = secretStore { vouchers[ObjectIdentifier(s)] = nil }; secretStore = nil }  // now the sites have forgotten you
     }
 
     // MARK: pages

@@ -325,7 +325,7 @@ try:
         if 'More options' in words or 'Sign in' in words:
             break
         time.sleep(1)
-    check('Haul opens the post in its own browser and offers its versions', 'A day at sea' in words and '1280p' in words and '640p' in words, words)
+    check('Haul opens the post in its own browser and offers its versions', 'someone' in words and '720p' in words and '360p' in words and 'All 2 versions' in words, words)
     check('and leaves nothing open', 'no such page' not in str(window('1')) and not any('HaulTest1x9' in p['url'] for p in json.load(urllib.request.urlopen('http://127.0.0.1:9222/json', timeout=10))))
     shot('4b-instagram')
     window("document.getElementById('links').value = ''; document.getElementById('panel').hidden = true")

@@ -180,6 +180,11 @@ check('gate: encrypted way', through('127.0.0.1', port) == 'hello /x', through('
 answer = raw(f'GET http://127.0.0.1:{port}/plain?a=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nProxy-Connection: keep-alive\r\n{login()}Cookie: a=b\r\n\r\n')
 check('gate: unencrypted way', 'hello /plain?a=1' in answer, answer)
 sent = {k.lower() for k in seen[-1][2]}
+import hashlib, hmac  # noqa: E401
+proof = '<title>' + hmac.new(info['gatekey'].encode(), b'word-1', hashlib.sha256).hexdigest() + '</title>'
+check('gate: proves itself to the window, both ways', proof in raw(f'GET http://check.haul.invalid/word-1 HTTP/1.1\r\nHost: check.haul.invalid\r\n{login()}\r\n')
+      and through('check.haul.invalid', 80, '/word-1') == proof, through('check.haul.invalid', 80, '/word-1'))
+check('gate: but to nobody else', proof not in raw('GET http://check.haul.invalid/word-1 HTTP/1.1\r\nHost: check.haul.invalid\r\n\r\n'))
 check('gate: its password never reaches the site', not any('proxy' in k for k in sent) and 'cookie' in sent, sent)
 answer = raw(f'POST http://127.0.0.1:{port}/form HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{login()}Content-Length: 5\r\n\r\nabcdeGET /smuggled HTTP/1.1\r\n\r\n')
 check('gate: a form, and nothing hidden behind it', 'hello /formabcde' in answer and not any('smuggled' in s[0] for s in seen), answer)

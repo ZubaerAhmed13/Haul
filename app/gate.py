@@ -6,6 +6,7 @@ When the VPN or Tor ends, every open connection is cut and nothing new gets out.
 can't use it: it asks for a password that changes with every start."""
 import asyncio
 import base64
+import hashlib
 import hmac
 import re
 import secrets
@@ -18,6 +19,7 @@ import urllib.request
 import guard
 
 CHUNK = 131072
+CHECK = 'check.haul.invalid'  # exists nowhere but here
 SKIP = {'proxy-authorization', 'proxy-connection', 'connection', 'keep-alive'}
 
 
@@ -104,6 +106,8 @@ class Gate:
                     first, body = b'', None
                 else:
                     host, port, first, body = self.plain_request(method, target, headers)
+                if host == CHECK:
+                    return await self.vouch(reader, writer, target if method != 'CONNECT' else '')
                 far_reader, far = await asyncio.wait_for(self.dial(host, port), 30)
             except (OSError, Refused, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as e:
                 print('Gate:', type(e).__name__, file=sys.stderr)  # never which site
@@ -127,6 +131,16 @@ class Gate:
                 self.open.discard(w)
                 if w:
                     w.close()
+
+    async def vouch(self, reader, writer, target):
+        """A window asks for a page that only the gate can give. If it arrives, the window's traffic really comes through here."""
+        if not target:
+            writer.write(b'HTTP/1.1 200 OK\r\n\r\n')
+            target = (await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 30)).split(b' ')[1].decode('latin-1')
+        word = urllib.parse.urlsplit(target).path.strip('/')
+        page = f'<title>{hmac.new(self.key.encode(), word.encode(), hashlib.sha256).hexdigest()}</title>'.encode()
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s' % (len(page), page))
+        await writer.drain()
 
     def plain_request(self, method, target, headers):
         """An unencrypted request, passed on without what is only meant for the gate."""
