@@ -244,6 +244,13 @@ def wait(i, limit=60):
     return job(i)
 
 
+def content(f):
+    try:
+        return f.read_bytes()
+    except FileNotFoundError:  # a log that Haul has just sealed
+        return b''
+
+
 EXT = {'Origin': 'chrome-extension://ebekhdcnjblfknhcegemlhbiigjjiege', 'X-Haul-Extension': 'Chrome 1.2.0'}
 SILENT = (None, '')
 try:
@@ -421,7 +428,7 @@ for f in (lambda: socket.create_connection(('{WEB}', {PORT}), 3), lambda: socket
     (DATA / 'cookies.txt').write_text('# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tTOPSECRET\n')
     check('a sign-in is recognised', api('state')['signed'] == ['instagram.com'])
     files = [f for f in DATA.rglob('*') if f.is_file()]
-    check('and is nowhere in readable form', not [f for f in files if b'TOPSECRET' in f.read_bytes()] and (DATA / 'cookies.enc').exists())
+    check('and is nowhere in readable form', not [f for f in files if b'TOPSECRET' in content(f)] and (DATA / 'cookies.enc').exists())
     sealed = bytearray((DATA / 'cookies.enc').read_bytes())
     sealed[-1] ^= 1
     (DATA / 'cookies.enc').write_bytes(sealed)
