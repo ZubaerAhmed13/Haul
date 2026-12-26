@@ -1,7 +1,7 @@
 // The translator. It runs on this device: text goes in, text comes out, and nothing is sent anywhere.
 importScripts('/tr/fxtranslate.js', '/tr/guess.js')
 const Fx = globalThis.FxTranslate
-let token = '', records = null, list = null, started = null
+let token = '', list = null, started = null
 const engines = new Map()
 const get = async (path, wait) => {
   for (;;) {
@@ -14,26 +14,26 @@ const get = async (path, wait) => {
 const ready = () => started ||= Fx.ready('/tr/fxtranslate.wasm')
 async function know() {
   await ready()
-  if (!records) { records = await (await get('records')).text(); list = JSON.parse(Fx.parseRecords(records)) }
+  list ||= (await (await get('records')).json()).list
 }
-const key = v => String(v).split('.').map(p => parseInt(p, 10) || 0)
-const newer = (a, b) => { a = key(a); b = key(b); for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); return false }
-const pick = (type, src, trg) => list.filter(r => r.fileType === type && r.sourceLanguage === src && r.targetLanguage === trg && key(r.version)[0] === 3).reduce((a, r) => !a || newer(r.version, a.version) ? r : a, null)
-async function leg(src, trg, say) {
-  const name = src + '>' + trg
+const pair = (from, to) => list.find(m => m.from === from && m.to === to)
+async function leg(m, say) {
+  const name = m.from + '>' + m.to
   if (engines.has(name)) { const e = engines.get(name); engines.delete(name); engines.set(name, e); return e }
-  const need = [pick('model', src, trg), pick('vocab', src, trg) || pick('srcvocab', src, trg), pick('vocab', src, trg) ? null : pick('trgvocab', src, trg), pick('lex', src, trg)]
-  if (!need[0] || !need[1]) throw new Error('There is no translation between these languages yet.')
   const files = []
-  for (const r of need) files.push(r && Fx.verifyAndDecompress(new Uint8Array(await (await get('file?at=' + encodeURIComponent(r.location), r === need[0] ? say : null)).arrayBuffer()), r.decompressedHash))
+  for (const at of m.files) files.push(new Uint8Array(await (await get('file?at=' + encodeURIComponent(at), at === m.files[0] ? say : null)).arrayBuffer()))
   while (engines.size >= 2) { const [old, e] = engines.entries().next().value; engines.delete(old); e.free() }
-  const e = new Fx.Translator(files[0], files[1], files[2] || files[1], files[3] || undefined)
+  // model, one vocabulary or two of them, and the list of likely words
+  const e = new Fx.Translator(files[0], files[1], files.at(-2), files.at(-1))
   engines.set(name, e); return e
 }
+/** Straight from one language to the other, or by way of English. */
 async function road(from, to, say) {
   await know()
-  const r = JSON.parse(Fx.resolveRoute(records, from, to))
-  return r.kind === 'pivot' ? [await leg(r.src, r.pivot, say), await leg(r.pivot, r.trg, say)] : [await leg(r.src, r.trg, say)]
+  const one = pair(from, to), a = pair(from, 'en'), b = pair('en', to)
+  if (one) return [await leg(one, say)]
+  if (!a || !b) throw new Error('There is no translation between these languages yet.')
+  return [await leg(a, say), await leg(b, say)]
 }
 const memory = new Map()
 function say_(legs, text, name) {
@@ -72,7 +72,7 @@ function guess(text, claim) {
 }
 const jobs = {
   async start(m) { token = m.token; return {} },
-  async languages() { await know(); const c = JSON.parse(Fx.catalog(records, 'en')); return { from: [...new Set(['en', ...c.bidirectional, ...c.sourceOnly])], to: [...new Set(['en', ...c.bidirectional, ...c.targetOnly])] } },
+  async languages() { await know(); const from = new Set(list.filter(m => m.to === 'en').map(m => m.from)), to = new Set(list.filter(m => m.from === 'en').map(m => m.to)); return { from: ['en', ...from], to: ['en', ...to] } },
   async guess(m) { return { language: guess(m.text, m.claim) } },
   async load(m, say) { await road(m.from, m.to, say); return {} },
   async translate(m, say) {

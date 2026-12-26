@@ -721,7 +721,7 @@ class Haul:
         except ValueError:
             return ''
 
-    KNOWN = ('kind', 'title', 'by', 'duration', 'size', 'live', 'qualities', 'versions', 'langs', 'subs')
+    KNOWN = ('kind', 'title', 'by', 'duration', 'size', 'live', 'qualities', 'versions', 'single', 'langs', 'subs')
 
     def versions(self, it):
         """For the browser extension: which versions does this video have? Answers within seconds, or says to ask again."""

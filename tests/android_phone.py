@@ -446,6 +446,7 @@ try:
     check('and gives the original back', tap('Close the translation'))
     time.sleep(2)
     check('the original is back', 'Wetter' in str(window('document.body.innerText', '/deutsch')))
+    check('back to the first page', visit('page'))
 
     def private(path):
         ok = tap('[|]More$') and tap('^New private tab')

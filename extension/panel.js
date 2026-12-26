@@ -70,6 +70,7 @@ globalThis.HaulPanel = (() => {
     function choices() {
       if (c.mode === 'audio') return [el('div', { className: 'list', role: 'radiogroup', 'aria-label': 'Kind of sound' }, SOUND.map(([k, a, b]) => radio('a', c.audio === k, () => c.audio = k, el('b', {}, a), el('span', {}, b))))]
       if (v?.kind === 'file') return [el('p', { style: 'margin-top:11px' }, `There is one version: the original file${v.size ? ', ' + size(v.size) : ''}.`)]
+      if (v?.single && !v.qualities?.length) return [el('p', { style: 'margin-top:11px' }, 'There is one version of this video.')]
       const rows = v?.qualities?.length ? v.qualities.map(q => radio('q', !c.fmt && c.res === q.res, () => { c.fmt = ''; c.res = q.res }, el('b', {}, resName(q.res) + (q.fps > 30 ? ` ${q.fps}` : '')), el('span', {}, q.hdr ? 'HDR' : ''), el('i', {}, size(q.size))))
         : [0, 2160, 1440, 1080, 720, 480, 360].map(r => radio('q', c.res === r, () => c.res = r, el('b', {}, r ? resName(r) : 'Best'), el('span', {}, r ? 'or the closest there is' : '')))
       return [el('div', { className: 'list', role: 'radiogroup', 'aria-label': 'Resolution' }, rows),

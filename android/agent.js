@@ -9,9 +9,11 @@
   const watch = () => { /*WATCH*/ }
   const words = () => { /*PAGE*/ return globalThis.__haulTr }
   const CALLS = new Set(['start', 'stop', 'take', 'put', 'sample', 'subtitles', 'clear'])
+  const names = new Map()  // the name that the page gives to a file it made
+  document.addEventListener('click', e => { const a = e.composedPath?.().find(n => n.tagName === 'A' && n.download && /^blob:/.test(n.href)); if (a && names.size < 50) names.set(a.href, String(a.download).slice(0, 150)) }, true)
   async function file(url) {
     const b = await (await load(url)).blob(); if (b.size > 40e6) return { big: true }
-    const r = new FileReader(); await new Promise((f, no) => { r.onload = f; r.onerror = no; r.readAsDataURL(b) }); return { data: r.result }
+    const r = new FileReader(); await new Promise((f, no) => { r.onload = f; r.onerror = no; r.readAsDataURL(b) }); return { data: r.result, name: names.get(url) || '' }
   }
   door.onmessage = async e => {
     let m, out = null; try { m = parse(e.data) } catch { return }

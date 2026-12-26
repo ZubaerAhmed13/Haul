@@ -1,5 +1,6 @@
 """What the translator needs: its languages. They are loaded once, over the same connection as downloads, and stay on this device.
 Which text or page you translate is never sent anywhere."""
+import gzip
 import hashlib
 import json
 import os
@@ -8,10 +9,13 @@ import sys
 import threading
 import time
 
-LISTS = 'https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2/records'
-FILES = 'https://firefox-settings-attachments.cdn.mozilla.net/'
+import phone
+
+# Mozilla's public storage of its translation models: https://github.com/mozilla/translations/blob/main/docs/README.md
+FILES = 'https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/'
+LISTS = FILES + 'db/models.json'
 READ = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/{0}@1.0.0/4.0.0_best_int/{0}.traineddata.gz'
-# Fingerprints of the files for reading text in pictures. Mozilla's list carries those of the languages, and the translator checks them.
+# Fingerprints of the files for reading text in pictures. Mozilla's list carries those of the language models.
 READERS = {
     'ara': 'f4746c44b02342dd5b3d4f0198000f47d7c49f1a229e63e0f436c0592dcd9639',
     'ben': 'a7c1fd170b796d6b8d01b401d4bfcc54409f47b313a200e9e3756ce20d742725',
@@ -72,53 +76,87 @@ class Words:
                 self.bad[path.name] = (time.time(), str(e))
                 part.unlink(missing_ok=True)
             finally:
+                part.with_name(part.name + '.size').unlink(missing_ok=True)
                 self.going.pop(path.name, None)
         threading.Thread(target=work, daemon=True).start()
         return False
 
-    def size_of(self, at):
-        try:
-            for r in json.loads((self.folder / 'records.json').read_text(encoding='utf-8'))['data']:
-                if r.get('attachment', {}).get('location') == at:
-                    return int(r['attachment']['size'])
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        return 0
+    def languages(self):
+        """The best released model for every pair of languages: a large one on computers, a small one on phones."""
+        with open(self.folder / 'models.json', encoding='utf-8') as f:
+            pairs = json.load(f)['models']
+        good = ['Release Android', 'Release'] if phone.ON else ['Release Desktop', 'Release']
+        clean = lambda c: re.sub('_hant$', '-Hant', str(c), flags=re.I)
+        path = lambda x: x['path'] if re.fullmatch(r'models(/[\w-][\w.-]*)+\.gz', x['path']) else None
+        out = []
+        for models in pairs.values():
+            best = next((m for state in good for m in models if m.get('releaseStatus') == state), None)
+            files = (best or {}).get('files') or {}
+            try:
+                vocab = [files[k] for k in (('vocab',) if 'vocab' in files else ('srcVocab', 'trgVocab'))]
+                one = {'from': clean(best['sourceLanguage']), 'to': clean(best['targetLanguage']), 'files': [path(x) for x in (files['model'], *vocab, files['lexicalShortlist'])],
+                       'sum': files['model']['uncompressedHash'], 'size': int(files['model']['uncompressedSize'])}
+            except (KeyError, TypeError, ValueError):
+                continue
+            if all(one['files']):
+                out.append(one)
+        return out
+
+    def open_file(self, path, size, checksum):
+        """Unpacks a loaded file, and refuses it if it is not what Mozilla's list promises."""
+        raw = path.read_bytes()
+        if raw[:2] == b'\x1f\x8b':
+            with gzip.open(path) as f:
+                raw = f.read(size + 1)
+        if len(raw) > size or checksum and hashlib.sha256(raw).hexdigest() != checksum:
+            path.unlink(missing_ok=True)
+            raise RuntimeError('This part of the translator was changed on the way, so Haul does not use it.')
+        return raw
 
     def answer(self, web, what, q):
         get = lambda k: (q.get(k) or [''])[0]
-        total = 0
+        total, model = 0, None
         try:
             if what == 'space':
                 return web.reply(200, {'size': self.space()})
             if what == 'records':
-                path = self.folder / 'records.json'
+                path = self.folder / 'models.json'
                 if path.exists() and time.time() - path.stat().st_mtime > 14 * 86400 and self.haul.allowed():
-                    os.replace(path, path.with_name('records-old.json'))
+                    os.replace(path, path.with_name('models-old.json'))
                 try:
                     done = self.load(LISTS, path, 20_000_000)
                 except RuntimeError:
-                    old = path.with_name('records-old.json')
+                    old = path.with_name('models-old.json')
                     if not old.exists():
                         raise
-                    path, done = old, True
-            elif what == 'file' and re.fullmatch(r'[\w-]+(/[\w-]+)*/[\w.-]+', get('at')) and '..' not in get('at'):
-                total = self.size_of(get('at'))
-                if not total:
-                    return web.reply(404, {'error': 'Mozilla no longer offers this language file. Try again tomorrow.'})
+                    os.replace(old, path)
+                    done = True
+                if done:
+                    return web.reply(200, {'list': self.languages()})
+            elif what == 'file':
+                # Only what the list names can be loaded.
+                model = next((m for m in self.languages() if get('at') in m['files']), None)
+                if not model:
+                    return web.reply(404, {'error': 'Mozilla no longer offers this language. Try again tomorrow.'})
                 path = self.folder / (hashlib.sha256(get('at').encode()).hexdigest()[:40] + '.bin')
-                done = self.load(FILES + get('at'), path, total + 1000)
+                done = self.load(FILES + get('at'), path, 200_000_000)
             elif what == 'read' and get('lang') in READERS:
                 path = self.folder / f'read-{get("lang")}.gz'
                 done = self.load(READ.format(get('lang')), path, 8_000_000, READERS[get('lang')])
             else:
                 return web.reply(404, {'error': 'Not found'})
             if done:
-                return web.reply(200, path.read_bytes(), 'application/octet-stream', [('Cache-Control', 'no-store')])
+                main = model and get('at') == model['files'][0]
+                raw = self.open_file(path, model['size'] if main else 60_000_000, model['sum'] if main else None) if model else path.read_bytes()
+                return web.reply(200, raw, 'application/octet-stream', [('Cache-Control', 'no-store')])
             part = path.with_name(path.name + '.part')
+            try:
+                total = int(part.with_name(part.name + '.size').read_text())
+            except (OSError, ValueError):
+                pass
             return web.reply(202, {'done': part.stat().st_size if part.exists() else 0, 'total': total})
-        except (RuntimeError, OSError) as e:
-            return web.reply(502, {'error': str(e)})
+        except (RuntimeError, OSError, EOFError, ValueError, KeyError) as e:
+            return web.reply(502, {'error': str(e) if isinstance(e, RuntimeError) else 'The translator could not read its languages. Try again.'})
 
     def space(self):
         try:

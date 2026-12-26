@@ -346,6 +346,7 @@ class BrowserActivity : Activity() {
         Shelf.ready = false
         applyNetwork()
         thread(name = "shelf") {
+            Engine.post("/api/lock", "{\"history\":true}".toByteArray())
             for (i in 1..150) {
                 Shelf.load()
                 if (Shelf.ready || isDestroyed) break
@@ -1041,15 +1042,16 @@ class BrowserActivity : Activity() {
 
     /** A file that exists only inside the page. */
     private fun made(t: Tab, url: String, name: String) {
-        fun save(data: String) = thread {
+        fun save(data: String, name: String) = thread {
             val done = try {
                 val raw = if (data.substringBefore(',').endsWith(";base64")) Base64.decode(data.substringAfter(','), Base64.DEFAULT) else Uri.decode(data.substringAfter(',')).toByteArray()
                 Engine.post("/api/made", raw, mapOf("X-Name" to Uri.encode(name.take(150)))) ?: JSONObject().put("error", "Haul does not answer. Try again.")
             } catch (_: IllegalArgumentException) { JSONObject().put("error", "This file could not be read.") }
             runOnUiThread { say(done.optString("error").ifEmpty { "Saved: ${done.optString("name")}" }) }
         }
-        AlertDialog.Builder(this).setTitle("Save this file?").setMessage("$name\n\n${short(t.url)} has made this file itself.").setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
-            if (url.startsWith("data:")) save(url) else t.pages.file(url) { m -> if (m?.has("data") == true) save(m.getString("data")) else say(if (m?.has("big") == true) "This file is too large to take it out of the page." else "The page did not hand out this file.") }
+        val title = name.substringBeforeLast('.').let { if (Regex("[0-9a-f-]{30,}").matches(it)) "File from ${short(t.url)}." + name.substringAfterLast('.') else name }
+        AlertDialog.Builder(this).setTitle("Save this file?").setMessage("$title\n\n${short(t.url)} has made this file itself.").setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+            if (url.startsWith("data:")) save(url, title) else t.pages.file(url) { m -> if (m?.has("data") == true) save(m.getString("data"), m.optString("name").ifEmpty { title }) else say(if (m?.has("big") == true) "This file is too large to take it out of the page." else "The page did not hand out this file.") }
         }.show()
     }
 

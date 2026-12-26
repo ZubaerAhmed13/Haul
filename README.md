@@ -52,7 +52,7 @@ Download only what is yours or what you have permission to keep. Copy-protected 
 - Links, redirects and playlists that lead into your home network are stopped, unless you typed such an address yourself.
 - The list, history, bookmarks, small pictures, logs and sign-ins are encrypted on the disk. With a password, the key is also sealed with it (scrypt), wrong tries take longer and longer, and nothing but the lock screen answers while Haul is locked. Downloads that run carry on. A forgotten password can't be recovered.
 - The history can have its own password. New visits are then sealed with a public key, so Haul can write them down without being able to read them.
-- Translation happens on your device. Only the language files come from outside: from Mozilla, checked against the fingerprint in Mozilla's list, and the reading help from jsDelivr, checked against a fixed fingerprint.
+- Translation happens on your device. Only the language files come from outside: from [Mozilla's public model storage](https://github.com/mozilla/translations/blob/main/docs/README.md), the models checked against the fingerprint in Mozilla's list, and the reading help from jsDelivr, checked against a fixed fingerprint.
 - Files get the mark of a download, so macOS and Windows still check them. Hidden characters that disguise a name are removed.
 - Finished files do not contain the address of the page they came from.
 - Archives are checked before unpacking, and updates are checked against the fingerprint GitHub publishes.

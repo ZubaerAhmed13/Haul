@@ -537,6 +537,7 @@ function draw() {
     else if (f.qualities?.length) for (const x of f.qualities.slice(0, 9)) q.append(press(resName(x.res) + (x.fps > 30 ? ` ${x.fps}` : ''), [x.hdr ? 'HDR' : '', x.size ? size(x.size) : ''].filter(Boolean).join(', '), !c.fmt && (c.res === x.res || (!c.res && x === f.qualities[0])), () => { c.fmt = ''; c.res = x.res; draw() }))
     else for (const r of [0, 2160, 1440, 1080, 720, 480]) q.append(press(r ? resName(r) : 'Best', '', c.res === r, set('res', r)))
     box.append(q)
+    if (f.single && !f.qualities?.length && c.mode !== 'audio' && !f.whole) q.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, 'There is one version of this video.'))
     if (f.whole) q.replaceChildren(el('p', { class: 'muted', style: 'margin:0' }, `One version: the original file, ${size(f.whole)}.`))
     else if (f.unsure && c.mode === 'video') box.append(el('p', { class: 'muted', style: 'margin-top:8px' }, 'The site did not say which versions there are. Haul takes the closest one.'))
     if (c.mode === 'video' && f.versions?.length > 1) box.append(el('details', { class: 'every', open: opened('every') }, el('summary', {}, `All ${f.versions.length} versions`), el('div', { class: 'all' }, f.versions.map(v => el('label', {},
