@@ -127,7 +127,7 @@ globalThis.__haulTr ||= (() => {
     const o = layer.getBoundingClientRect()
     for (const { x, y, w, h, text, dark } of list) {
       const d = document.createElement('div'); d.textContent = text
-      d.style.cssText = `all:initial;position:absolute;left:${x - o.left - 2}px;top:${y - o.top - 2}px;width:${w + 4}px;min-height:${h + 4}px;box-sizing:border-box;padding:1px 3px;border-radius:3px;overflow-wrap:anywhere;font:600 14px/1.18 system-ui,sans-serif;display:flex;align-items:center;` + (dark ? 'background:rgb(18 24 36/.94);color:#fff' : 'background:rgb(255 255 255/.95);color:#10203a')
+      d.style.cssText = `all:initial;position:absolute;left:${x - o.left - 2}px;top:${y - o.top - 2}px;width:${w + 4}px;min-height:${h + 4}px;box-sizing:border-box;padding:1px 3px;border-radius:3px;overflow-wrap:anywhere;font:600 14px/1.18 system-ui,sans-serif;display:flex;align-items:center;` + (dark ? 'background:rgb(18 24 36);color:#fff' : 'background:#fff;color:#10203a')
       layer.append(d); let s = Math.min(40, Math.max(11, h * .8)); d.style.fontSize = s + 'px'
       while (s > 9 && d.scrollHeight > h + 8) d.style.fontSize = (s -= 1) + 'px'
     }

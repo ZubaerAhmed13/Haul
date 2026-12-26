@@ -1102,11 +1102,14 @@ class BrowserActivity : Activity() {
     private fun hideWords() { words = JSONObject(); strip.visibility = View.GONE }
 
     private fun endWords(back: Boolean = true) {
-        if (back) translator?.js("trStop()")
-        translated?.goal = ""
+        translator?.js("trGone()")
+        translated?.let { t ->
+            t.goal = ""
+            if (back) { t.pages.run("window.__haulTr && __haulTr.stop()") {}; t.pages.words("stop", JSONArray()) {} }
+        }
         translated = null
         // The languages need much memory. If you go on translating, they are there again within a second.
-        translator?.let { old -> translator = null; if (back) root.postDelayed({ old.end() }, 1500) else old.end() }
+        translator?.let { old -> translator = null; old.end() }
         hideWords()
     }
 
