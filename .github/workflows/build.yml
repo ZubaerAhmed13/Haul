@@ -4,7 +4,7 @@
 name: Build
 on:
   push:
-    branches: [main, next]
+    branches: [main]
     tags: ['v*']
     paths-ignore: ['**.md', 'tests/test_extension.py', 'tests/android_phone.py']
   workflow_dispatch:
