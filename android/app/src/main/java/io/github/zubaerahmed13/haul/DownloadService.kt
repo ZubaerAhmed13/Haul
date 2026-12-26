@@ -68,9 +68,10 @@ class DownloadService : Service() {
             if (b != null) {
                 val ended = b.getJSONArray("ended")
                 val all = (0 until ended.length()).map { ended.getJSONObject(it) }
-                known?.let { k -> all.filter { it.getString("id") !in k }.reversed().forEach { finished(it, b.optBoolean("notify")) } }
+                // While Haul is locked, its notifications tell no names, and what ended meanwhile comes afterwards.
+                if (!b.optBoolean("locked")) known?.let { k -> all.filter { it.getString("id") !in k }.reversed().forEach { finished(it, b.optBoolean("notify")) } }
                 // Something can end before this loop looks for the first time.
-                known = all.map { it.getString("id") }.toMutableSet()
+                if (!b.optBoolean("locked")) known = all.map { it.getString("id") }.toMutableSet()
                 val running = b.getJSONArray("running")
                 val waiting = b.getInt("waiting")
                 hold(running.length() > 0)

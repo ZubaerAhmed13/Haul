@@ -20,7 +20,7 @@ script.write_text(browser_site.script)
 env = {**os.environ, 'HAUL_DATA': str(data), 'HAUL_SNAPSHOT': str(shot), 'HAUL_TEST_OUT': str(found), 'HAUL_TEST_SCRIPT': str(script),
        'HAUL_TEST_TUNNEL': str(data / 'none')}
 p = subprocess.Popen([str(app / 'Contents/MacOS/Haul')], env=env)
-for _ in range(360):
+for _ in range(1300):
     time.sleep(0.5)
     if (shot.exists() and found.exists()) or p.poll() is not None:
         break
@@ -49,6 +49,22 @@ def api(path, body=None):
 api('offer', b'{"url": "https://example.com/"}')
 time.sleep(4)
 assert api('state')['offer'] is None, 'The window has no key: it did not fetch what was offered to it'
+# "Haul" in the Share menu, and "Download with Haul" in the Services menu: both must be known to macOS.
+share = app / 'Contents/PlugIns/Haul Share.appex'
+subprocess.run(['pluginkit', '-a', str(share)])
+time.sleep(3)
+known = subprocess.run(['pluginkit', '-m', '-v', '-p', 'com.apple.share-services'], capture_output=True, text=True).stdout
+print('PASS' if 'haul.share' in known else 'FAIL', 'the Share menu knows Haul')
+assert 'haul.share' in known, known
+subprocess.run(['/System/Library/CoreServices/pbs', '-update'])
+known = subprocess.run(['/System/Library/CoreServices/pbs', '-dump_pboard'], capture_output=True, text=True).stdout
+print('PASS' if 'downloadWithHaul' in known else 'INFO no', 'the Services menu knows Haul')
+subprocess.run(['osascript', '-l', 'JavaScript', '-e', '''ObjC.import('AppKit'); const p = $.NSPasteboard.pasteboardWithUniqueName; p.clearContents; p.setStringForType('https://example.com/from-services', $.NSPasteboardTypeString); $.NSPerformService('Download with Haul', p)'''], capture_output=True, text=True, timeout=60)
+time.sleep(4)
+subprocess.run(['screencapture', '-x', str(shot.parent / 'service.png')])
+subprocess.run(['sips', '-Z', '900', '-s', 'format', 'jpeg', str(shot.parent / 'service.png'), '--out', str(shot.parent / 'service.jpg')], capture_output=True)
+if (shot.parent / 'service.jpg').exists():
+    browser_site.picture(shot.parent / 'service.jpg', 'service')
 p.terminate()
 p.wait(20)
 time.sleep(3)

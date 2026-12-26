@@ -4,6 +4,7 @@ const until = async (f, s = 20) => { for (let i = 0; i < s * 5; i++) { try { con
 const out = {}, note = (k, v) => out[k] = v
 try {
   note('gated', !!S)
+  const inner = async (t, code) => (await runIn(t, code, false))[0]
   go(cur, '%SITE%/')
   const t = cur
   note('opened', !!await until(() => t.title === 'Page' && !t.loading)); note('title', t.title); if (!out.opened) throw new Error('The first page did not open: ' + JSON.stringify([t, S && S.allowed]))
@@ -13,9 +14,22 @@ try {
   grab(t.found.find(f => f.kind === 'm3u8'))
   const doc = () => document.querySelector('iframe')?.contentDocument
   note('versions', await until(() => [...doc().querySelectorAll('.pick button')].map(b => b.textContent).filter(x => /720p|180p/.test(x)).length === 2 && doc().querySelector('.pick').textContent, 40) || doc()?.body.innerText)
-  const b = [...doc().querySelectorAll('.pick button')].find(x => /180p/.test(x.textContent)); b?.click(); doc().querySelector('.foot .main')?.click()
+  const b = [...doc().querySelectorAll('.pick button')].find(x => /180p/.test(x.textContent)); b?.click(); doc().querySelector('#add .foot .main')?.click()
   note('job', await until(() => side === 'loads' && S.jobs[0] && { res: S.jobs[0].opts.res, ref: S.jobs[0].opts.referer, title: S.jobs[0].title }))
   sideHide()
+  const pickOf = async () => { await until(() => doc()?.querySelector('#add .foot .main') && !/Looking at your video/.test(doc().body.innerText), 40); await wait(1500); const p = doc()?.querySelector('.found img'); return { text: doc()?.getElementById('panel')?.innerText, picture: p?.naturalWidth || 0 } }
+  go(cur, '%SITE%/watch'); await until(() => /My film/.test(cur.title) && !cur.loading); await until(async () => await inner(cur, "document.querySelector('#film').currentTime") > .4); await wait(700)
+  document.getElementById('get').click(); note('one', await pickOf()); doc().querySelector('#add .foot .main').click()
+  note('saved', await until(() => side === 'loads' && /My film/.test(S.jobs[0]?.title) && ['done', 'error'].includes(S.jobs[0].status) && { status: S.jobs[0].status, path: S.jobs[0].path, error: S.jobs[0].error }, 60) || S.jobs[0]); sideHide()
+  go(cur, '%SITE%/outer'); await until(() => /Outer/.test(cur.title) && !cur.loading); await wait(4000); document.getElementById('get').click(); note('two', await pickOf()); sideHide()
+  go(cur, '%SITE%/deutsch'); await until(() => /Wetter/.test(cur.title) && !cur.loading); await wait(500)
+  { const w = {}, tab = cur, body = () => inner(tab, 'document.body.innerText'); note('words', w); translate(tab, 'en')
+    w.page = await until(async () => { const x = await body(); return /weather/i.test(x) && /coffee/i.test(x) && x }, 240) || [tab.tr?.last, await body()]
+    await inner(tab, "document.querySelector('#more').innerHTML = '<p>Die Katze sitzt auf dem Tisch.</p>'; 1"); w.later = await until(async () => { const x = await inner(tab, "document.querySelector('#more').innerText"); return !/Katze/.test(x) && x }, 20)
+    await tab.tr.subtitles(); w.subtitle = await until(async () => { const x = await inner(tab, "[...(document.querySelector('video').textTracks[0].cues || [])].map(c => c.text).join()"); return x && !/Bahnhof/.test(x) && x }, 20) || await inner(tab, "[...(document.querySelector('video').textTracks[0].cues || [])].map(c => c.text).join() + document.querySelector('video').textTracks[0].mode")
+    await inner(tab, "scrollTo(0, 0); 1")
+    try { w.count = await tab.tr.readPictures() } catch (e) { w.count = String(e) } w.picture = await inner(tab, "document.documentElement.lastElementChild.innerText"); await wait(1200); w.shown = (await photo(tab)).length
+    await tab.tr.stop(); tab.tr = null; w.back = await body() + await inner(tab, "[...(document.querySelector('video').textTracks[0].cues || [])].map(c => c.text).join()"); stripHide(); paint() }
   go(cur, '%SITE%/file'); note('file', await until(() => /report\.zip/.test(doc()?.getElementById('panel')?.innerText) && 'report.zip') || doc()?.body.innerText)
   sideHide()
   const n = tabs.length; go(cur, '%SITE%/popup'); await wait(3000); note('popups', tabs.length - n)

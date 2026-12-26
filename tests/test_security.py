@@ -244,6 +244,13 @@ def wait(i, limit=60):
     return job(i)
 
 
+def content(f):
+    try:
+        return f.read_bytes()
+    except FileNotFoundError:  # a log that Haul has just sealed
+        return b''
+
+
 EXT = {'Origin': 'chrome-extension://ebekhdcnjblfknhcegemlhbiigjjiege', 'X-Haul-Extension': 'Chrome 1.2.0'}
 SILENT = (None, '')
 try:
@@ -382,11 +389,46 @@ for f in (lambda: socket.create_connection(('{WEB}', {PORT}), 3), lambda: socket
     door.close()
     api('settings', {'tor': False})
 
+    print('-- passwords')
+    LIMITED = json.loads(raw('POST', '/pair', EXT, {})[1])['token']
+    made = raw('POST', '/api/made', {'X-Token': LIMITED, 'X-Name': 'x.txt'}, {})[0]
+    check('the extension cannot save files of its own', made == 403, made)
+    got = api('made', {'a': 1})
+    name = Path(got['path'])
+    check('a file that a page made is saved', name.read_text() == '{"a": 1}' and name.parent == OUT, got)
+    c = http.client.HTTPConnection('127.0.0.1', P, timeout=30)
+    c.request('POST', '/api/made', b'x', {'X-Token': KEY, 'X-Name': urllib.parse.quote('../../a\u202egpj.exe')})
+    got = json.loads(c.getresponse().read())
+    check('its name cannot leave the folder or hide what it is', Path(got['path']).parent == OUT and got['name'] == 'agpj.exe', got)
+    api('shelf', {'visits': [{'url': 'https://seen.example/x', 'title': 'Seen', 'at': 1}]})
+    check('too short a password is refused', api('password', {'what': 'app', 'new': 'abc'})['http'] == 400)
+    check('a password can be set', api('password', {'what': 'app', 'new': 'correct horse'})['http'] == 200 and api('password', {'what': 'history', 'new': 'second one'})['http'] == 200)
+    check('the extension cannot unlock or set one', raw('POST', '/api/unlock', {'X-Token': LIMITED}, {'password': 'correct horse'})[0] == 403 == raw('POST', '/api/password', {'X-Token': LIMITED}, {'what': 'app', 'old': 'correct horse', 'new': ''})[0])
+    api('lock', {'history': True})
+    k = api('shelf')
+    check('the history has a lock of its own', k['history_locked'] and k['history'] == [] and api('state')['jobs'], k)
+    check('the password of Haul does not open it', api('unlock', {'history': True, 'password': 'correct horse'})['http'] == 400)
+    api('unlock', {'history': True, 'password': 'second one'})
+    check('its own does', [h['title'] for h in api('shelf')['history']] == ['Seen'], api('shelf'))
+    api('lock', {})
+    s = api('state')
+    check('locked: the list is empty', s['locked'] and s['jobs'] == [] and set(s['settings']) == {'theme', 'vpn_only', 'tor'}, s)
+    tried = {p: api(p, {} if m else None)['http'] for p, m in (('shelf', 0), ('shelf', 1), ('add', 1), ('settings', 1), ('probe', 1), ('job', 1), ('signout', 1), ('made', 1), ('password', 1), ('tr/records', 0))}
+    check('locked: nothing else answers', set(tried.values()) <= {423, 404}, tried)
+    check('locked: not for the extension either', raw('GET', '/api/state', {'X-Token': LIMITED})[0] == 423 == raw('POST', '/api/add', {'X-Token': LIMITED}, {})[0])
+    first = [api('unlock', {'password': f'guess {n}'}) for n in range(7)]
+    check('guessing gets slower and slower', all(x['http'] == 400 for x in first) and 'Too many' not in first[0]['error'] and 'Too many' in first[-1]['error'], first)
+    check('and then even the right one must wait', api('unlock', {'password': 'correct horse'})['http'] == 400)
+    time.sleep(12)
+    check('the right one opens it', api('unlock', {'password': 'correct horse'})['http'] == 200 and api('state')['jobs'], api('state').get('locked'))
+    check('the old password is needed to change it', api('password', {'what': 'app', 'old': 'no', 'new': ''})['http'] == 400)
+    check('and it can be taken away', api('password', {'what': 'app', 'old': 'correct horse', 'new': ''})['http'] == 200 == api('password', {'what': 'history', 'old': 'second one', 'new': ''})['http'] and not api('state')['password'], api('state').get('password'))
+
     print('-- what is saved')
     (DATA / 'cookies.txt').write_text('# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tTOPSECRET\n')
     check('a sign-in is recognised', api('state')['signed'] == ['instagram.com'])
     files = [f for f in DATA.rglob('*') if f.is_file()]
-    check('and is nowhere in readable form', not [f for f in files if b'TOPSECRET' in f.read_bytes()] and (DATA / 'cookies.enc').exists())
+    check('and is nowhere in readable form', not [f for f in files if b'TOPSECRET' in content(f)] and (DATA / 'cookies.enc').exists())
     sealed = bytearray((DATA / 'cookies.enc').read_bytes())
     sealed[-1] ^= 1
     (DATA / 'cookies.enc').write_bytes(sealed)

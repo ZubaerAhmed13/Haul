@@ -1,5 +1,7 @@
 import './sites.js'
-const { known, post, single } = globalThis.HaulSites
+import './choose.js'
+import './watch.js'
+const { known, post, single } = globalThis.HaulSites, Choose = globalThis.HaulChoose
 const PORTS = Array.from({ length: 10 }, (_, i) => 47653 + i)
 
 /* ---------------------------------------------------------- talking to Haul */
@@ -101,7 +103,7 @@ if (chrome.webRequest) {
   }, { urls: ['http://*/*', 'https://*/*'], types }, ['requestHeaders', 'extraHeaders'])
   chrome.webRequest.onHeadersReceived.addListener(d => {
     const ref = referers.get(d.requestId); referers.delete(d.requestId)
-    if (d.tabId < 0 || d.statusCode >= 300 || known(d.initiator || d.url)) return
+    if (d.tabId < 0 || d.statusCode >= 300) return
     const head = n => d.responseHeaders?.find(h => h.name.toLowerCase() === n)?.value || ''
     let path; try { path = new URL(d.url).pathname } catch { return }
     const type = head('content-type'), ext = NAME.exec(path)?.[1]?.toLowerCase()
@@ -123,7 +125,7 @@ if (!chrome.webRequest) {
 }
 /** Safari only: a page reports what it loaded. It could report anything, so this is only ever a suggestion. */
 function reported(tab, m) {
-  if (chrome.webRequest || !/^https?:/.test(m?.url || '') || m.url.length > 6000 || known(tab.url)) return
+  if (chrome.webRequest || !/^https?:/.test(m?.url || '') || m.url.length > 6000) return
   const kind = ['m3u8', 'mpd'].includes(m.kind) ? m.kind : 'file'
   remember(tab.id, { url: m.url, kind, ref: /^https?:/.test(m.ref || '') ? m.ref : tab.url, size: 0, sound: ['mp3', 'm4a'].includes(m.kind), at: Date.now() })
 }
@@ -138,63 +140,57 @@ async function readText(url) {
     return r.ok ? (await r.text()).slice(0, 2_000_000) : ''
   } catch { return '' }
 }
-const total = text => [...text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + +m[1], 0)
-const LOCKED = /METHOD=SAMPLE-AES|KEYFORMAT="(com\.apple\.streamingkeydelivery|com\.microsoft\.playready|urn:uuid:edef8ba9)|skd:\/\//i
-
-/** Look into playlists: which one is the whole film, how long it is, and is it copy-protected? */
-async function study(list) {
-  const items = await Promise.all(list.map(async x => {
-    if (x.kind === 'mpd') {
-      const t = await readText(x.url), d = /mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?/.exec(t)
-      return { ...x, rank: 3, locked: /<(\w+:)?ContentProtection[^>]+(edef8ba9|9a04f079|94ce86fb)/i.test(t), length: d ? (+d[1] || 0) * 3600 + (+d[2] || 0) * 60 + (+d[3] || 0) : 0 }
-    }
-    if (x.kind !== 'm3u8') return { ...x, rank: x.kind === 'embed' ? 2 : x.sound ? 0 : 1 }
-    const t = await readText(x.url)
-    if (!t.includes('#EXT-X-STREAM-INF')) return { ...x, rank: 2, locked: LOCKED.test(t), length: total(t) }
-    const parts = t.split('\n').map(s => s.trim()).filter(s => s && !s.startsWith('#')).map(s => { try { return new URL(s, x.url).href } catch { return '' } })
-    const sounds = [...t.matchAll(/URI="([^"]+)"/g)].map(m => { try { return new URL(m[1], x.url).href } catch { return '' } })
-    const first = parts[0] ? await readText(parts[0]) : ''
-    return { ...x, rank: 3, parts: [...parts, ...sounds].map(u => u.split('?')[0]), locked: LOCKED.test(t) || LOCKED.test(first), length: total(first) }
-  }))
-  const inside = new Set(items.flatMap(x => x.parts || []))
-  return items.filter(x => !inside.has(x.url.split('?')[0]))
+/** Decide what "this video" means: {pick, others, spare} or {note}. */
+async function decide(tab, seen) {
+  const media = seen?.media || null, title = Choose.title(media?.inside ? tab.title : seen?.title || tab.title, tab.url), page = seen?.link || tab.url, agent = navigator.userAgent
+  const items = (await Promise.all((await listOf(tab.id)).map(x => Choose.study(x, readText))))
+  const make = x => ({ url: x.url, ref: x.ref || tab.url, title, agent, what: x.sound ? 'sound' : 'video', kind: x.kind, size: x.size || 0, length: x.expect || x.length || 0, expect: x.expect || 0, res: x.res || 0, locked: x.locked, live: x.live, page: tab.url })
+  const look = x => x && ({ ...x, shot: media?.shot || '', poster: media?.poster || seen?.image || '', rect: media?.inside ? null : media?.rect, res: x.res || Math.min(media?.h || 0, media?.w || 0) })
+  const { main, others, advert } = Choose.pick(items, media, tab.url)
+  const mine = main ? look({ ...make(main), sizes: main.url === media?.src ? media.sizes : [] }) : null
+  const asPage = url => look({ url, title, what: 'post', length: media?.duration || 0, page: tab.url })
+  // Sites with their own rules: the address of the post says more than the file. What is playing is the way out if the site wants a sign-in.
+  if (single(page)) return { pick: asPage(page), others: [], spare: mine && !mine.locked && (media?.src || mine.kind !== 'file') ? mine : null }
+  if (media?.inside && single(media.frame)) return { pick: look({ url: media.frame, ref: tab.url, title, what: 'video', length: media.duration, page: tab.url }), others: [] }
+  if (known(tab.url)) return mine && media && (media.playing || media.touched) ? { pick: mine, others: [] } : { note: 'many', url: tab.url }
+  const rest = others.filter(x => !x.locked).map(make)
+  if (mine?.locked) return { note: 'locked', others: rest }
+  if (!mine && seen?.type && !/html|xml/.test(seen.type)) return { pick: { url: tab.url, title, what: 'file', kind: 'file', agent, ref: tab.url, page: tab.url }, others: [] }
+  if (!mine && !media && seen?.photo) return { pick: { url: seen.photo.src, ref: seen.frame || tab.url, title, agent, what: 'photo', kind: 'file', res: 0, poster: seen.photo.src, page: tab.url }, others: rest }
+  return { pick: mine || { ...asPage(tab.url), what: 'page' }, others: rest, advert }
 }
-
-function order(items, video) {
-  const fits = x => video?.duration > 0 && x.length > 0 && Math.abs(x.length - video.duration) < 3
-  const plays = x => video?.src && x.url.split('?')[0] === video.src.split('?')[0]
-  return [...items].sort((a, b) => plays(b) - plays(a) || fits(b) - fits(a) || b.rank - a.rank || (b.length || 0) - (a.length || 0) || (b.size || 0) - (a.size || 0))
-}
-
-/** Decide what "this video" means. Returns {pick, others} or {note}. */
-async function decide(tab, video) {
-  const title = clean(tab.title), page = video?.link || tab.url
-  const asPage = url => ({ url, title, what: 'post' })
-  if (single(page)) return { pick: asPage(page), others: [] }
-  if (video?.frame && single(video.frame)) return { pick: { url: video.frame, ref: tab.url, title, what: 'video' }, others: [] }
-  if (known(tab.url)) return { note: 'many', url: tab.url }
-  const items = order(await study(await listOf(tab.id)), video)
-  const agent = navigator.userAgent
-  const make = x => ({ url: x.url, ref: x.ref || tab.url, title, agent, what: x.sound ? 'sound' : 'video', kind: x.kind, size: x.size, length: x.length, locked: x.locked })
-  const all = items.map(make)
-  if (video?.src && !all.some(x => x.url.split('?')[0] === video.src.split('?')[0]) && !all.some(x => x.kind === 'm3u8' || x.kind === 'mpd')) {
-    all.unshift({ url: video.src, ref: video.frame || tab.url, title, agent, what: 'video', kind: 'file' })
-  }
-  const open = all.filter(x => !x.locked)
-  if (all.length && !open.length) return { note: 'locked' }
-  if (all[0]?.locked && video?.duration > 0) return { note: 'locked', others: open }
-  return { pick: open[0] || { ...asPage(tab.url), what: 'page' }, others: open.slice(1) }
-}
-const clean = t => (t || '').replace(/^\(\d+\)\s*/, '').trim().slice(0, 150) || 'Video'
 
 /** Ask every frame of the tab which video is on screen. */
 async function onScreen(tabId) {
   try {
-    const all = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => globalThis.haulVideo?.() })
-    const best = all.map(x => x.result).filter(Boolean).sort((a, b) => b.playing - a.playing || b.area - a.area)[0] || null
+    const all = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => { try { return [globalThis.HaulWatch.look(), globalThis.haulLink?.() || null] } catch { return null } } })
+    const frames = all.map(x => x.result).filter(Boolean)
+    const seen = join(frames.map(x => x[0])), link = frames.find(x => x[0].top)?.[1]
     // In a feed only a video that is playing says clearly which post is meant.
-    return best && !best.playing ? { ...best, link: null } : best
+    return { ...seen, link: seen.media?.playing && !seen.media.inside ? link : null }
   } catch { return null }
+}
+const join = globalThis.HaulWatch.join
+
+/** A small picture for the choice: the moment on screen, the player's own picture, or a cut-out of the page. */
+async function pictureOf(tab, p) {
+  if (/^data:image\/jpeg;base64,[\w+/=]+$/.test(p.shot || '') && p.shot.length < 200_000) return p.shot
+  const small = async (blob, box) => {
+    const b = await createImageBitmap(blob); const [x, y, w, h] = box ? box(b) : [0, 0, b.width, b.height]
+    if (w < 40 || h < 40) return ''
+    const c = new OffscreenCanvas(320, Math.min(320, Math.round(320 * h / w))); c.getContext('2d').drawImage(b, x, y, w, h, 0, 0, c.width, c.height)
+    const raw = new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: .72 })).arrayBuffer()); let s = ''; for (const n of raw) s += String.fromCharCode(n)
+    return 'data:image/jpeg;base64,' + btoa(s)
+  }
+  if (/^https?:/.test(p.poster || '')) try {
+    const r = await fetch(p.poster, { credentials: 'omit', signal: AbortSignal.timeout(3000) })
+    if (r.ok) return await small(await r.blob())
+  } catch {}
+  if (p.rect && tab.active) try {
+    const shot = await (await fetch(await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }))).blob(), [l, t, w, h] = p.rect
+    return await small(shot, b => { const k = b.width / tab.width; return [Math.max(0, l * k), Math.max(0, t * k), Math.min(w * k, b.width - l * k), Math.min(h * k, b.height - t * k)] })
+  } catch {}
+  return ''
 }
 
 /* ------------------------------------------------------------- downloading */
@@ -206,7 +202,7 @@ async function keepPicks(tab, list) {
   const shown = list.slice(0, 20).map(p => {
     const id = crypto.randomUUID(); made[id] = { tab, at: Date.now(), pick: p }
     let u = {}; try { u = new URL(p.url) } catch {}
-    return { id, what: p.what, length: p.length || 0, size: ['m3u8', 'mpd'].includes(p.kind) ? 0 : p.size || 0, host: u.hostname || '', site: siteOf(p.url), name: p.kind === 'embed' ? 'Embedded video' : p.what === 'sound' ? 'Sound' : p.what === 'post' ? 'This post' : p.what === 'page' ? 'The whole page' : decodeURI(u.pathname?.split('/').pop() || '').slice(0, 40) || 'Video' }
+    return { id, what: p.what, length: p.length || 0, res: p.res || 0, live: !!p.live, sizes: (p.sizes || []).map(s => s.res), size: ['m3u8', 'mpd'].includes(p.kind) ? 0 : p.size || 0, host: u.hostname || '', site: siteOf(p.url), name: p.kind === 'embed' ? 'Embedded video' : p.what === 'sound' ? 'Sound' : p.what === 'post' ? 'This post' : p.what === 'page' ? 'The whole page' : p.what === 'photo' ? 'Photo' : decodeURI(u.pathname?.split('/').pop() || '').slice(0, 40) || 'Video' }
   })
   const rest = Object.entries(all).filter(([, x]) => Date.now() - x.at < 3600_000).slice(-150)
   await chrome.storage.session.set({ [picksOf]: { ...Object.fromEntries(rest), ...made } })
@@ -219,12 +215,14 @@ async function pickOf(id, tab) {
 }
 /** Everything the panel needs to show what can be downloaded here. */
 async function offerIn(tab, video) {
-  const d = await decide(tab, video), title = clean(tab.title)
+  const d = await decide(tab, video), title = Choose.title(tab.title, tab.url)
   if (d.note === 'many') return { note: 'many', title }
   if (d.note === 'locked' && !d.others?.length) return { note: 'locked', title }
   const s = await needNewHaul(), saved = (await chrome.storage.local.get('choice')).choice || {}
   const h = s.settings
-  return { title, picks: await keepPicks(tab.id, [d.pick, ...(d.others || [])].filter(Boolean)), locked: d.note === 'locked', time: video?.time ?? null,
+  if (d.pick) d.pick.shot = await pictureOf(tab, d.pick)
+  const [spare] = d.spare ? await keepPicks(tab.id, [{ ...d.spare, shot: d.pick.shot }]) : []
+  return { title, picks: await keepPicks(tab.id, [d.pick, ...(d.others || [])].filter(Boolean)), spare: spare || null, picture: d.pick?.shot || '', advert: !!d.advert, locked: d.note === 'locked', time: video?.media?.time ?? null,
     choice: { res: h.res, audio: h.audio, container: h.container, subs: h.subs, sponsor: h.sponsor, ...saved } }
 }
 async function needNewHaul() {
@@ -235,6 +233,8 @@ async function needNewHaul() {
 async function toItem(pick) {
   const item = { url: pick.url, kind: 'video', title: pick.title }
   if (pick.ref) Object.assign(item, { ref: pick.ref, agent: pick.agent })
+  if (pick.expect > 0 && !pick.live) item.expect = pick.expect
+  if (pick.shot) item.shot = pick.shot
   if (await agreed(siteOf(pick.url))) item.cookies = await cookiesFor(pick.url)
   return item
 }
@@ -271,9 +271,11 @@ async function start(pick, opts, kind, title) {
   } else {
     opts = { mode: h.mode, res: h.res, audio: h.audio, container: h.container, subs: h.subs, sponsor: h.sponsor, ...(await chrome.storage.local.get('choice')).choice }
   }
+  const other = opts?.res && pick.sizes?.length ? pick.sizes.find(s => s.res <= opts.res) || pick.sizes.at(-1) : null
+  if (other) pick = { ...pick, url: other.src, size: 0 }
   const item = await toItem(pick)
   if (!pick.ref && title) item.title = String(title).slice(0, 200)
-  if (['gallery', 'profile', 'file'].includes(kind) && !pick.ref) item.kind = kind
+  if (['gallery', 'profile', 'file'].includes(kind) && !pick.ref || pick.what === 'photo' || pick.what === 'file') item.kind = pick.ref ? 'file' : kind
   const before = new Set(state.jobs.map(j => j.id))
   await api('add', { items: [item], opts })
   const job = (await api('state')).jobs.find(j => !before.has(j.id) && j.url === pick.url)
@@ -309,7 +311,7 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
       if (!/^https?:/.test(tab?.url || '')) return { note: 'nothing' }
       return offerIn(tab, inPage ? m.video : await onScreen(tab.id))
     },
-    versions: async () => api('versions', await toItem(await pick()), 25000),
+    versions: async () => { const { shot, ...item } = await toItem(await pick()); return api('versions', item, 25000) },
     start: async () => start(await pick(), m.opts || {}, m.kind, m.title),
     trust: async () => { await trust(await pick()); return {} },
     offer: async () => { await api('offer', { url: m.id ? (await pick()).url : (await mine()).url }); return {} },
@@ -319,7 +321,7 @@ chrome.runtime.onMessage.addListener((m, from, reply) => {
     launch: async () => { await chrome.tabs.update((await mine()).id, { url: 'haul://open' }); return {} },
     media: async () => { reported(from.tab, m.item); return {} },
     // the popup only
-    time: async () => ({ time: (await onScreen((await mine()).id))?.time ?? null }),
+    time: async () => ({ time: (await onScreen((await mine()).id))?.media?.time ?? null }),
     state: async () => { const s = await api('state'); renew(s); return { jobs: s.jobs.slice(0, 8), vpn: s.settings.vpn_only && !s.protected } },
   }
   if (inPage && ['time', 'state'].includes(m.do)) return
@@ -339,7 +341,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.create({ id: 'page', title: 'Download video on this page with Haul', contexts: ['page'] })
   // Pages that are already open get the button too, without reloading.
   for (const tab of await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] })) {
-    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['sites.js', 'panel.js', 'content.js'] }).catch(() => {})
+    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['sites.js', 'watch.js', 'panel.js', 'content.js'] }).catch(() => {})
   }
 })
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -355,7 +357,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       const name = decodeURIComponent(new URL(src).pathname.split('/').pop() || '').replace(/\.\w{2,5}$/, '') || 'Picture'
       r = await start({ url: src, ref: info.frameUrl || info.pageUrl, title: name, agent: navigator.userAgent })
     } else {
-      const look = await offerIn(tab, { ...await onScreen(tab.id), ...(src ? { src } : {}) })
+      const seen = await onScreen(tab.id)
+      const look = await offerIn(tab, src && seen ? { ...seen, media: { ...seen.media, src } } : seen)
       return void await chrome.tabs.sendMessage(tab.id, { panel: look }, { frameId: 0 })
     }
   } catch (e) { r = explain(e) }

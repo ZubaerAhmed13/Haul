@@ -33,6 +33,11 @@ xcrun swiftc -O -parse-as-library -application-extension -module-name HaulSafari
   -o "$APPEX/Contents/MacOS/HaulSafari" mac/SafariHandler.swift -framework SafariServices -Xlinker -e -Xlinker _NSExtensionMain
 sed "s/@VERSION@/$VERSION/" mac/Safari-Info.plist > "$APPEX/Contents/Info.plist"
 python3 extension/make_safari.py "$APPEX/Contents/Resources"
+# "Haul" in the Share menu. Unlike the Safari extension it works without a registration at Apple.
+SHARE="$APP/Contents/PlugIns/Haul Share.appex"; mkdir -p "$SHARE/Contents/MacOS"
+xcrun swiftc -O -parse-as-library -application-extension -module-name HaulShare -target "$ARCH-apple-macos12.0" \
+  -o "$SHARE/Contents/MacOS/HaulShare" mac/ShareHandler.swift -framework Cocoa -Xlinker -e -Xlinker _NSExtensionMain
+sed "s/@VERSION@/$VERSION/" mac/Share-Info.plist > "$SHARE/Contents/Info.plist"
 SET="$OUT/icon.iconset"; mkdir "$SET"
 for s in 16 32 128 256 512; do
   sips -z $s $s mac/icon.png --out "$SET/icon_${s}x$s.png" >/dev/null
@@ -45,6 +50,7 @@ if arch "-$ARCH" /usr/bin/true 2>/dev/null; then
   "$PY/bin/python3" -m compileall -q -f --invalidation-mode unchecked-hash "$LIB" "$RES/app" >/dev/null || true
 fi
 codesign --force --sign - --entitlements mac/Safari.entitlements "$APPEX"
+codesign --force --sign - --entitlements mac/Share.entitlements "$SHARE"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 

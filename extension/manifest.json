@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Haul: download this video",
   "short_name": "Haul",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Puts a Download button on videos and sends them to the Haul app on this computer.",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -27,6 +27,7 @@
       ],
       "js": [
         "sites.js",
+        "watch.js",
         "panel.js",
         "content.js"
       ],
