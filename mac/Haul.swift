@@ -205,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         } else if action == "signin", let site = body["site"] as? String,
                   site.range(of: "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", options: .regularExpression) != nil {
             signIn?.close()
-            signIn = SignInWindow(site: site, file: file) { saved in
+            signIn = SignInWindow(site: site, file: file, gate: gate, gateKey: gateKey) { saved in
                 self.signIn = nil
                 self.window.makeKeyAndOrderFront(nil)
                 if saved { self.web.evaluateJavaScript("haulSignedIn()", completionHandler: nil) }
@@ -309,12 +309,15 @@ final class SignInWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKHTTPCookie
     private var before: Set<String>?
     private var finishing = false
 
-    init(site: String, file: URL, done: @escaping (Bool) -> Void) {
+    private var voucher: Voucher?
+
+    init(site: String, file: URL, gate: Int, gateKey: String, done: @escaping (Bool) -> Void) {
         self.site = site
         self.file = file
         self.done = done
         let config = WKWebViewConfiguration()
         config.applicationNameForUserAgent = "Version/18.6 Safari/605.1.15"
+        closeSideDoors(config)
         web = WKWebView(frame: .zero, configuration: config)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 720),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -329,8 +332,14 @@ final class SignInWindow: NSObject, NSWindowDelegate, WKUIDelegate, WKHTTPCookie
         store.getAllCookies { cookies in
             self.before = Set(self.proofs(in: cookies))
             store.add(self)
-            self.web.load(URLRequest(url: URL(string: "https://www.\(site)/")!))
             self.window.makeKeyAndOrderFront(nil)
+            let go = { [weak self] in _ = self?.web.load(URLRequest(url: URL(string: "https://www.\(site)/")!)) }
+            guard #available(macOS 14.0, *), gate > 0 else { return go() }
+            self.voucher = Voucher(self.web.configuration.websiteDataStore, gateKey)
+            self.voucher?.ask { [weak self] ok in
+                if ok { return go() }
+                self?.web.loadHTMLString("<body style='font:16px system-ui;margin:40px'>Haul could not make sure that this window uses the protected way out, so nothing was opened. Quit Haul completely and open it again.", baseURL: nil)
+            }
         }
     }
 
@@ -400,6 +409,7 @@ func guardLine(_ store: WKWebsiteDataStore, _ gate: Int, _ key: String) -> Bool 
 
 /// Makes sure that the websites of a store really leave through the gate. WebKit can ignore the setting without a word, so
 /// Haul asks for a page that only the gate can give. No website opens before it has arrived.
+/// (This Mac's own addresses never go through the gate. macOS keeps that traffic inside the computer.)
 final class Voucher: NSObject, WKNavigationDelegate {
     private let web: WKWebView, key: String
     private var word = "", waiting: [(Bool) -> Void] = [], good = Date.distantPast

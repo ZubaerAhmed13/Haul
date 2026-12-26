@@ -84,6 +84,8 @@ def judge(text):
     check('browser: says when a page does not open', got.get('fail'))
     check('browser: no video calls', got.get('calls') == 'Calls: undefinedundefined')
     check('browser: without the VPN nothing is shown', got.get('stopped') and 'VPN is off' in str(got.get('blocked')))
+    cut = got.get('outside_cut') or ['?']
+    check('browser: a real website opens, but not without the VPN, also not in a private tab', got.get('outside') and 'Example' not in str(cut[0]) and cut[-1] and cut[0] != '?')
     check('browser: comes back with it', got.get('back'))
     around = [t for t, path in seen if path in ('/calls', '/who') and got.get('t1', 0) < t * 1000 < got.get('t2', 0)]
     check('browser: while it is cut off, nothing reaches the website', got.get('t2') and not around)

@@ -11,6 +11,13 @@
 
 **Android:** open the file on the phone. Android asks once whether your browser may install apps: allow it, then go back and tap Install. If Play Protect warns that it doesn't know the app, that is because it isn't from the Play Store.
 
+**New in 1.6**
+- Haul's browser now looks and works like the browser you know. Mac and Windows: tabs in the title bar, a round address field, a start page with shortcuts, a menu with icons, and tabs on the side if you want them. Android: tab cards with previews, private tabs on their own page, a menu with round buttons, and the address bar at the bottom if you want it
+- Private tabs are dark, so you always see where you are
+- One click shows about a page: is it encrypted, and delete its cookies
+- Instagram on Android: if Instagram says "too many requests", Haul opens the post in its own browser and downloads from there. If that is not enough, you get a sign-in button instead of "the site is busy"
+- Mac: Haul checks that each kind of tab really uses the protected way out before a website opens
+
 **New in 1.5**
 - The Download button in your browser now lists every resolution with its size, and every single version. Also: sound only, only a part, language, subtitles, file name, start later
 - Pause, continue, cancel and show in folder, right there in the browser
